@@ -688,6 +688,20 @@ def _read_code(code_arg: str | None, file_arg: str | None, *, read_stdin_tty_saf
     return sys.stdin.read()
 
 
+def _with_imports(code: str, import_files: list[str]) -> str:
+    """Prefix `code` with `pysess.import_file()` calls for `--import` files (absolute paths)."""
+    if not import_files:
+        return code
+    lines = []
+    for name in import_files:
+        path = Path(name).expanduser().resolve()  # the session's cwd may differ
+        if not path.is_file():
+            raise RuntimeError(f"No such file: {name}")
+        lines.append(f"__import__('pysess').import_file({str(path)!r})")
+    # A trailing `None` keeps the last module's repr from printing when there is no code.
+    return "\n".join(lines) + "\n" + (code if code.strip() else "None\n")
+
+
 def _use_color() -> bool:
     if os.environ.get("NO_COLOR"):
         return False
@@ -864,6 +878,17 @@ def _non_negative_int(value: str) -> int:
 
 
 def _add_code_source_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--import",
+        dest="imports",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help=(
+            "Import FILE as its own module and export its public names, like "
+            "pysess.import_file(FILE); repeatable, runs before the code."
+        ),
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-c", "--code", dest="code", help="Python code string to execute.")
     group.add_argument("file", nargs="?", help="Path to a Python file to execute.")
@@ -901,6 +926,7 @@ def build_parser() -> argparse.ArgumentParser:
             '  pysess new -c "x = 40"         # start a session and run code\n'
             '  pysess exec <id> -c "x + 2"    # run in the same session (prints 42)\n'
             "  pysess exec <id> <<'EOF'       # run multiline code from stdin\n"
+            "  pysess new --import lib.py     # import lib.py as module lib, export its names\n"
             "  pysess ps                      # list active sessions\n"
             "  pysess logs <id> -f            # follow session transcript live\n"
             "  pysess kill <id>               # stop session (or --all)"
@@ -1076,7 +1102,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(effective_argv)
     try:
         if args.command == "new":
-            code = _read_code(args.code, args.file, read_stdin_tty_safe=True)
+            code = _with_imports(
+                _read_code(args.code, args.file, read_stdin_tty_safe=True), args.imports
+            )
             timeout = 0.0 if args.detach else args.timeout
             if args.name is not None:
                 sid = args.name
@@ -1102,7 +1130,11 @@ def main(argv: list[str] | None = None) -> None:
                 else 0
             )
         elif args.command == "exec":
-            code = _read_code(args.code, args.file, read_stdin_tty_safe=False)
+            # With --import, stdin is optional like on `new`: not read from a terminal.
+            code = _with_imports(
+                _read_code(args.code, args.file, read_stdin_tty_safe=bool(args.imports)),
+                args.imports,
+            )
             timeout = 0.0 if args.detach else args.timeout
             resp = send_request(
                 args.session_id,

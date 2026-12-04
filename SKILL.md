@@ -41,7 +41,7 @@ pysess kill web
 ```
 
 ## Rules
-- Pass code to `new` or `exec` via `-c CODE`, a `FILE` path, or `stdin` (`new` with no code starts an empty session).
+- Pass code to `new` or `exec` via `-c CODE`, a `FILE` path, or `stdin` (`new` with no code starts an empty session). Use one: stdin is silently ignored if `FILE` or `-c` is given. `--import FILE` (see Patterns) runs before that code.
 - Name sessions you will come back to (`pysess new -n dbg ...`, then `pysess exec dbg ...`) instead of copying random IDs between calls.
 - Keep persistent resources (clients, connections, sockets, open files) in top-level variables instead of closing them in `with` blocks.
 - Trailing expressions auto-print (`repr()` truncated at 32 KB; full value stays in `_`; `print()` is never truncated). End a step with an assignment or `None` if you do not need its value; a trailing call such as `proc.stdin.write(...)` or `conn.send(...)` otherwise prints its return value.
@@ -60,14 +60,16 @@ pysess kill web
 
 ## Patterns
 
-Put helpers and setup in a file and load it when you start the session. Recreate the session with the same command after `kill` or an idle exit:
+Put helpers and setup in a file and import it with `--import` when you start the session. Recreate the session with the same command after `kill` or an idle exit:
 
 ```bash
-pysess new -n dbg /tmp/work/setup.py
+pysess new -n dbg --import /tmp/work/setup.py
 pysess exec dbg -c 'client = Client("localhost:5005")'
 ```
 
-After you edit the file, load it again with `pysess exec dbg /tmp/work/setup.py`, then create objects again: old instances keep the old class. A reload also runs the file's top-level code again, so a file that starts servers or threads starts new ones while the old ones keep running. Guard that code, for example `if "srv" not in globals(): srv = ...`.
+`--import FILE` (repeatable, before any `-c`/`FILE`/stdin code; `pysess.import_file(path)` in Python) imports the file as its own module named after the file (`setup`) and assigns the module and its public names (its `__all__`, else names not starting with `_`) in the session. The file's functions keep using their own module's names, so several imported files do not break each other. If a name replaces one from another file or one you set, a warning names it; reach the replaced one through its module (`setup.Response`). Running a file with `pysess exec dbg FILE` instead runs it in the session's namespace, where files replace each other's names.
+
+After you edit the file, import it again with `pysess exec dbg --import /tmp/work/setup.py`, then create objects again: old instances keep the old class. A reload also runs the file's top-level code again, so a file that starts servers or threads starts new ones while the old ones keep running. Guard that code, for example `if "srv" not in globals(): srv = ...`.
 
 Keep the session free while a call blocks (for example, an HTTP request that waits at a debugger breakpoint): run it with `pysess.bg`, which calls it in a daemon thread and returns a `concurrent.futures.Future`. The `Future` keeps the call's exception, so it does not print as a traceback in a later, unrelated step:
 

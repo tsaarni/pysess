@@ -32,8 +32,8 @@ uv tool uninstall pysess
 
 | Command | Description |
 | --- | --- |
-| `pysess new [-n NAME] [-t SEC \| -d] [-c CODE \| FILE]` | Start a new session (random ID or `-n`/`--name`) and optionally run code from `-c`, `FILE`, or `stdin`. |
-| `pysess exec ID [-t SEC \| -d] [-c CODE \| FILE]` | Run code in `ID` (reads `stdin` by default). Wait up to `-t`/`--timeout` (default `10`s), or pass `-d`/`--detach` to run in the background. |
+| `pysess new [-n NAME] [-t SEC \| -d] [--import FILE]... [-c CODE \| FILE]` | Start a new session (random ID or `-n`/`--name`) and optionally run code from `-c`, `FILE`, or `stdin`. |
+| `pysess exec ID [-t SEC \| -d] [--import FILE]... [-c CODE \| FILE]` | Run code in `ID` (reads `stdin` by default). Wait up to `-t`/`--timeout` (default `10`s), or pass `-d`/`--detach` to run in the background. `--import` runs before the code, see [Importing Files as Modules](#importing-files-as-modules). |
 | `pysess wait ID [-t SEC]` | Wait for a background step in `ID` up to `-t`/`--timeout` (default `30`s; `-t 0` to poll). |
 | `pysess cancel ID` | Interrupt the running step in `ID` with `KeyboardInterrupt` and keep the session state. |
 | `pysess ps [ID]` | List active sessions, or inspect `ID` for state, running location, idle time, and variables. |
@@ -53,6 +53,19 @@ pysess new -n web -c 'import pysess, urllib.request; req = pysess.bg(urllib.requ
 pysess exec web -c 'req.done()'                       # False while the request waits
 pysess exec web -c 'req.result(timeout=5).status'     # re-raises the call's exception
 ```
+
+## Importing Files as Modules
+
+`pysess exec ID FILE` runs a file's code in the session namespace, so two helper files that define the same names (`Response`, `api`, `_helper`) replace each other's definitions, and the code run first then uses the other file's. `--import FILE` (or `pysess.import_file(path)` inside a session) instead imports the file as its own module, named after the file, like `import name; from name import *` for a file that is not on `sys.path`:
+
+```bash
+pysess new -n kc --import kc_driver.py --import bao_driver.py
+# pysess.import_file: Response from bao_driver replaces Response from kc_driver
+pysess exec kc -c 'kc_driver.Response'         # the replaced name, through its module
+pysess exec kc --import kc_driver.py           # after editing: rerun in the same module
+```
+
+The module and the names in its `__all__` (or all names not starting with `_`) are assigned in the session. Replacing a different object set by another import or by the user prints a warning. Importing the same file again reruns it in the same module object, like `importlib.reload()`. Tracebacks show the file's lines. See `help(pysess.import_file)`.
 
 ## Installing Packages at Runtime
 
