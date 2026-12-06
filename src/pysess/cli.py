@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import pysess
 from pysess import venv
 from pysess._runtime import (
     is_socket_alive,
@@ -324,6 +325,8 @@ class SessionDaemon:
 
         main_module = types.ModuleType("__main__")
         main_module.__dict__["__builtins__"] = builtins
+        # Preloaded so session code can call `pysess.bg()` etc. without importing it.
+        main_module.__dict__["pysess"] = pysess
         sys.modules["__main__"] = main_module
         self.namespace: dict[str, Any] = main_module.__dict__
 
@@ -526,6 +529,7 @@ class SessionDaemon:
                     k: type(v).__name__
                     for k, v in self.namespace.items()
                     if not (k.startswith("__") and k.endswith("__"))
+                    and not (k == "pysess" and v is pysess)  # preloaded, not set by the user
                 }
                 return (
                     {
@@ -536,7 +540,9 @@ class SessionDaemon:
                         "elapsed": job.elapsed if running and job is not None else 0.0,
                         "location": _main_thread_location() if running else None,
                         "idle_seconds": (
-                            0.0 if running else round(max(0.0, time.monotonic() - self.last_activity), 1)
+                            0.0
+                            if running
+                            else round(max(0.0, time.monotonic() - self.last_activity), 1)
                         ),
                         "vars": user_vars,
                         "venv": venv._ps_info(),
@@ -686,20 +692,6 @@ def _read_code(code_arg: str | None, file_arg: str | None, *, read_stdin_tty_saf
     if read_stdin_tty_safe and sys.stdin.isatty():
         return ""
     return sys.stdin.read()
-
-
-def _with_imports(code: str, import_files: list[str]) -> str:
-    """Prefix `code` with `pysess.import_file()` calls for `--import` files (absolute paths)."""
-    if not import_files:
-        return code
-    lines = []
-    for name in import_files:
-        path = Path(name).expanduser().resolve()  # the session's cwd may differ
-        if not path.is_file():
-            raise RuntimeError(f"No such file: {name}")
-        lines.append(f"__import__('pysess').import_file({str(path)!r})")
-    # A trailing `None` keeps the last module's repr from printing when there is no code.
-    return "\n".join(lines) + "\n" + (code if code.strip() else "None\n")
 
 
 def _use_color() -> bool:
@@ -878,17 +870,6 @@ def _non_negative_int(value: str) -> int:
 
 
 def _add_code_source_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--import",
-        dest="imports",
-        action="append",
-        default=[],
-        metavar="FILE",
-        help=(
-            "Import FILE as its own module and export its public names, like "
-            "pysess.import_file(FILE); repeatable, runs before the code."
-        ),
-    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-c", "--code", dest="code", help="Python code string to execute.")
     group.add_argument("file", nargs="?", help="Path to a Python file to execute.")
@@ -926,7 +907,6 @@ def build_parser() -> argparse.ArgumentParser:
             '  pysess new -c "x = 40"         # start a session and run code\n'
             '  pysess exec <id> -c "x + 2"    # run in the same session (prints 42)\n'
             "  pysess exec <id> <<'EOF'       # run multiline code from stdin\n"
-            "  pysess new --import lib.py     # import lib.py as module lib, export its names\n"
             "  pysess ps                      # list active sessions\n"
             "  pysess logs <id> -f            # follow session transcript live\n"
             "  pysess kill <id>               # stop session (or --all)"
@@ -1016,7 +996,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="List or remove venvs created with the `pysess.venv` Python API.",
         description=(
             "Venvs are created and populated from Python inside a session, e.g. "
-            "`import pysess; pysess.venv.install('httpx')`. See `help(pysess.venv)`."
+            "`pysess.venv.install('httpx')`. See `help(pysess.venv)`."
         ),
     )
     venv_sub = venv_parser.add_subparsers(dest="venv_command", required=True)
@@ -1102,9 +1082,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(effective_argv)
     try:
         if args.command == "new":
-            code = _with_imports(
-                _read_code(args.code, args.file, read_stdin_tty_safe=True), args.imports
-            )
+            code = _read_code(args.code, args.file, read_stdin_tty_safe=True)
             timeout = 0.0 if args.detach else args.timeout
             if args.name is not None:
                 sid = args.name
@@ -1130,11 +1108,7 @@ def main(argv: list[str] | None = None) -> None:
                 else 0
             )
         elif args.command == "exec":
-            # With --import, stdin is optional like on `new`: not read from a terminal.
-            code = _with_imports(
-                _read_code(args.code, args.file, read_stdin_tty_safe=bool(args.imports)),
-                args.imports,
-            )
+            code = _read_code(args.code, args.file, read_stdin_tty_safe=False)
             timeout = 0.0 if args.detach else args.timeout
             resp = send_request(
                 args.session_id,

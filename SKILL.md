@@ -41,8 +41,9 @@ pysess kill web
 ```
 
 ## Rules
-- Pass code to `new` or `exec` via `-c CODE`, a `FILE` path, or `stdin` (`new` with no code starts an empty session). Use one: stdin is silently ignored if `FILE` or `-c` is given. `--import FILE` (see Patterns) runs before that code.
+- Pass code to `new` or `exec` via `-c CODE`, a `FILE` path, or `stdin` (`new` with no code starts an empty session). Use one: stdin is silently ignored if `FILE` or `-c` is given.
 - Name sessions you will come back to (`pysess new -n dbg ...`, then `pysess exec dbg ...`) instead of copying random IDs between calls.
+- `pysess` is preloaded in every session: call `pysess.import_file()`, `pysess.bg()` and `pysess.venv` without importing it.
 - Keep persistent resources (clients, connections, sockets, open files) in top-level variables instead of closing them in `with` blocks.
 - Trailing expressions auto-print (`repr()` truncated at 32 KB; full value stays in `_`; `print()` is never truncated). End a step with an assignment or `None` if you do not need its value; a trailing call such as `proc.stdin.write(...)` or `conn.send(...)` otherwise prints its return value.
 - A step that raises exits with code 1. Variables assigned before the error stay defined, so re-run only the failed part.
@@ -60,21 +61,22 @@ pysess kill web
 
 ## Patterns
 
-Put helpers and setup in a file and import it with `--import` when you start the session. Recreate the session with the same command after `kill` or an idle exit:
+Put helpers and setup in a file and import it with `pysess.import_file()` when you start the session. Recreate the session with the same command after `kill` or an idle exit:
 
 ```bash
-pysess new -n dbg --import /tmp/work/setup.py
+pysess new -n dbg -c 'pysess.import_file("/tmp/work/setup.py")'
 pysess exec dbg -c 'client = Client("localhost:5005")'
 ```
 
-`--import FILE` (repeatable, before any `-c`/`FILE`/stdin code; `pysess.import_file(path)` in Python) imports the file as its own module named after the file (`setup`) and assigns the module and its public names (its `__all__`, else names not starting with `_`) in the session. The file's functions keep using their own module's names, so several imported files do not break each other. If a name replaces one from another file or one you set, a warning names it; reach the replaced one through its module (`setup.Response`). Running a file with `pysess exec dbg FILE` instead runs it in the session's namespace, where files replace each other's names.
+`pysess.import_file(path)` imports the file as its own module named after the file (`setup`) and assigns the module and its public names (its `__all__`, else names not starting with `_`) in the session. It returns the module, so as the last line of a step it prints `<module 'setup' from ...>`, confirming what loaded. The file's functions keep using their own module's names, so several imported files do not break each other. If a name replaces one from another file or one you set, a warning names it; reach the replaced one through its module (`setup.Response`). Running a file with `pysess exec dbg FILE` instead runs it in the session's namespace, where files replace each other's names.
 
-After you edit the file, import it again with `pysess exec dbg --import /tmp/work/setup.py`, then create objects again: old instances keep the old class. A reload also runs the file's top-level code again, so a file that starts servers or threads starts new ones while the old ones keep running. Guard that code, for example `if "srv" not in globals(): srv = ...`.
+After you edit the file, import it again with `pysess exec dbg -c 'pysess.import_file("/tmp/work/setup.py")'`, then create objects again: old instances keep the old class. A reload also runs the file's top-level code again, so a file that starts servers or threads starts new ones while the old ones keep running. Guard that code, for example `if "srv" not in globals(): srv = ...`.
 
 Keep the session free while a call blocks (for example, an HTTP request that waits at a debugger breakpoint): run it with `pysess.bg`, which calls it in a daemon thread and returns a `concurrent.futures.Future`. The `Future` keeps the call's exception, so it does not print as a traceback in a later, unrelated step:
 
 ```python
-import pysess, urllib.request
+import urllib.request
+
 req = pysess.bg(urllib.request.urlopen, url, timeout=120)
 # later steps: inspect the blocked server, then
 # req.done(), req.result(timeout=5) (re-raises the call's exception), req.exception()
@@ -89,7 +91,7 @@ Drive an interactive CLI (debugger, database shell) through `subprocess.Popen` w
 `pysess kill` does not stop processes started with `subprocess.Popen`. A CLI that exits when its stdin closes (like `jdb`) goes away with the session; other processes keep running. Stop them first (`p.terminate()`, or exit the CLI cleanly), then `pysess kill`, then check with `pgrep -af <name>` that none are left.
 
 ## Installing packages
-- Never `pip install` into the user's Python. Inside the session, run `import pysess; pysess.venv.install("pkg", ...)` and then import the package; it goes into a private venv deleted when the session ends. Pass `-t 60` or more, since downloads can take longer than the default timeout.
+- Never `pip install` into the user's Python. Inside the session, run `pysess.venv.install("pkg", ...)` and then import the package; it goes into a private venv deleted when the session ends. Pass `-t 60` or more, since downloads can take longer than the default timeout.
 - To reuse packages across sessions, first call `pysess.venv.use("<name>")` (shared venv, kept until removed), then `install(...)`. Installing into or removing a shared venv affects every session using it.
 - API (`help(pysess.venv)` for details):
   - `install(*packages, upgrade=False)`: install requirement specifiers or local paths into the attached venv (the private venv if none is attached).

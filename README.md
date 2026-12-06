@@ -32,8 +32,8 @@ uv tool uninstall pysess
 
 | Command | Description |
 | --- | --- |
-| `pysess new [-n NAME] [-t SEC \| -d] [--import FILE]... [-c CODE \| FILE]` | Start a new session (random ID or `-n`/`--name`) and optionally run code from `-c`, `FILE`, or `stdin`. |
-| `pysess exec ID [-t SEC \| -d] [--import FILE]... [-c CODE \| FILE]` | Run code in `ID` (reads `stdin` by default). Wait up to `-t`/`--timeout` (default `10`s), or pass `-d`/`--detach` to run in the background. `--import` runs before the code, see [Importing Files as Modules](#importing-files-as-modules). |
+| `pysess new [-n NAME] [-t SEC \| -d] [-c CODE \| FILE]` | Start a new session (random ID or `-n`/`--name`) and optionally run code from `-c`, `FILE`, or `stdin`. |
+| `pysess exec ID [-t SEC \| -d] [-c CODE \| FILE]` | Run code in `ID` (reads `stdin` by default). Wait up to `-t`/`--timeout` (default `10`s), or pass `-d`/`--detach` to run in the background. |
 | `pysess wait ID [-t SEC]` | Wait for a background step in `ID` up to `-t`/`--timeout` (default `30`s; `-t 0` to poll). |
 | `pysess cancel ID` | Interrupt the running step in `ID` with `KeyboardInterrupt` and keep the session state. |
 | `pysess ps [ID]` | List active sessions, or inspect `ID` for state, running location, idle time, and variables. |
@@ -49,30 +49,30 @@ uv tool uninstall pysess
 A session runs one step at a time, so a blocking call keeps the session busy until it finishes. Use `pysess.bg(fn, *args, **kwargs)` to run a blocking call in a daemon thread instead. It returns a `concurrent.futures.Future`, and the session stays free for other commands. `pysess kill` still stops the session even if the background call has not finished.
 
 ```bash
-pysess new -n web -c 'import pysess, urllib.request; req = pysess.bg(urllib.request.urlopen, "http://127.0.0.1:8080/slow", timeout=120)'
+pysess new -n web -c 'import urllib.request; req = pysess.bg(urllib.request.urlopen, "http://127.0.0.1:8080/slow", timeout=120)'
 pysess exec web -c 'req.done()'                       # False while the request waits
 pysess exec web -c 'req.result(timeout=5).status'     # re-raises the call's exception
 ```
 
 ## Importing Files as Modules
 
-`pysess exec ID FILE` runs a file's code in the session namespace, so two helper files that define the same names (`Response`, `api`, `_helper`) replace each other's definitions, and the code run first then uses the other file's. `--import FILE` (or `pysess.import_file(path)` inside a session) instead imports the file as its own module, named after the file, like `import name; from name import *` for a file that is not on `sys.path`:
+`pysess exec ID FILE` runs a file's code in the session namespace, so two helper files that define the same names (`Response`, `api`, `_helper`) replace each other's definitions, and the code run first then uses the other file's. `pysess.import_file(path)` instead imports the file as its own module, named after the file, like `import name; from name import *` for a file that is not on `sys.path`:
 
 ```bash
-pysess new -n kc --import kc_driver.py --import bao_driver.py
+pysess new -n kc -c 'pysess.import_file("kc_driver.py"); pysess.import_file("bao_driver.py")'
 # pysess.import_file: Response from bao_driver replaces Response from kc_driver
-pysess exec kc -c 'kc_driver.Response'         # the replaced name, through its module
-pysess exec kc --import kc_driver.py           # after editing: rerun in the same module
+pysess exec kc -c 'kc_driver.Response'                        # the replaced name, through its module
+pysess exec kc -c 'pysess.import_file(kc_driver.__file__)'      # after editing: rerun in the same module
 ```
 
 The module and the names in its `__all__` (or all names not starting with `_`) are assigned in the session. Replacing a different object set by another import or by the user prints a warning. Importing the same file again reruns it in the same module object, like `importlib.reload()`. Tracebacks show the file's lines. See `help(pysess.import_file)`.
 
 ## Installing Packages at Runtime
 
-Inside a session, `import pysess` gives you `pysess.venv`. It uses [`uv`](https://docs.astral.sh/uv/) to install packages into temporary virtual environments and adds them to the running interpreter. It never writes to user-wide site-packages. Each session gets a private venv that `pysess` deletes when the session ends. Sessions can also share a named venv. See [SKILL.md](SKILL.md) for the full API.
+Inside a session, the preloaded `pysess` module gives you `pysess.venv`. It uses [`uv`](https://docs.astral.sh/uv/) to install packages into temporary virtual environments and adds them to the running interpreter. It never writes to user-wide site-packages. Each session gets a private venv that `pysess` deletes when the session ends. Sessions can also share a named venv. See [SKILL.md](SKILL.md) for the full API.
 
 ```bash
-pysess new -t 60 -c 'import pysess; pysess.venv.install("httpx"); import httpx'
+pysess new -t 60 -c 'pysess.venv.install("httpx"); import httpx'
 ```
 
 ## Session Logging
