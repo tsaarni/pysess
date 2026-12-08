@@ -23,7 +23,7 @@ classifiers = [
 dependencies = []
 
 [project.scripts]
-pysess = "pysess.cli:main"
+pysess = "pysess._cli:main"
 
 [dependency-groups]
 dev = [

@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 DRIVER_A = """\
-__all__ = ["Response", "Client", "helper_value"]
 _PREFIX = "a"
 
 class Response:
@@ -29,17 +28,12 @@ def helper_value():
 DRIVER_B = """\
 from dataclasses import dataclass
 
-_PREFIX = "b"
-
 @dataclass
 class Response:
     kind: str = "b"
 
 def make():
     return Response()
-
-def _private():
-    return _PREFIX
 """
 
 
@@ -85,46 +79,50 @@ def _ok(
     return res
 
 
-def test_import_file_keeps_modules_separate_and_warns_on_replaced_names(
-    env: dict[str, str], tmp_path: Path
-) -> None:
-    res = _ok("new", "-n", "ld", "-c", _imp("drv_a.py"), env=env, cwd=tmp_path)
+def test_import_file_keeps_modules_separate(env: dict[str, str], tmp_path: Path) -> None:
+    res = _ok("new", "-n", "ld", "-c", _imp("drv_a.py", "drv_b.py"), env=env, cwd=tmp_path)
     assert res.stdout.strip() == "[pysess: ld]"  # no module repr
     assert res.stderr == ""
-
-    res = _ok("exec", "ld", "-c", _imp(tmp_path / "drv_b.py"), env=env)
-    assert "pysess.import_file: Response from drv_b replaces Response from drv_a" in res.stderr
 
     out = _ok(
         "exec",
         "ld",
         "-c",
-        "(Client().get().kind, helper_value(), make().kind, Response.__module__,"
-        " drv_a.Response.kind, 'Client' in dir(drv_a), '_private' in globals(),"
-        " 'dataclass' in globals(), 'helper_value' in dir(drv_b))",
+        "(drv_a.Client().get().kind, drv_a.helper_value(), drv_b.make().kind,"
+        " drv_a.Response.__module__, drv_b.Response.__module__)",
         env=env,
     ).stdout
-    # drv_a's code still uses its own Response and _PREFIX after drv_b replaced them in the
-    # session; drv_a has __all__, drv_b exports every public name (also imported ones).
-    assert out.strip() == "('a', 'a', 'b', 'drv_b', 'a', True, False, True, False)"
+    assert out.strip() == "('a', 'a', 'b', 'drv_a', 'drv_b')"
+
+
+def test_import_file_name_and_alias(env: dict[str, str], tmp_path: Path) -> None:
+    _ok("new", "-n", "al", env=env)
+    out = _ok(
+        "exec",
+        "al",
+        "-c",
+        f"pysess.import_file({str(tmp_path / 'drv_a.py')!r}, name='kc');"
+        f" b = pysess.import_file({str(tmp_path / 'drv_b.py')!r});"
+        " (kc.helper_value(), 'drv_a' in globals(), b is drv_b)",
+        env=env,
+    ).stdout
+    assert out.strip() == "('a', False, True)"
 
 
 def test_import_file_again_reruns_in_same_module(env: dict[str, str], tmp_path: Path) -> None:
     _ok("new", "-n", "rl", "-c", _imp(tmp_path / "drv_a.py"), env=env)
-    _ok("exec", "rl", "-c", "old = Client(); mod = drv_a", env=env)
+    _ok("exec", "rl", "-c", "old = drv_a.Client(); mod = drv_a", env=env)
     (tmp_path / "drv_a.py").write_text(DRIVER_A.replace('"a"', '"a2"'))
 
-    res = _ok(
-        "exec", "rl", "-c", "pysess_mod = __import__('pysess').import_file(drv_a.__file__)", env=env
-    )
+    res = _ok("exec", "rl", "-c", "again = pysess.import_file(drv_a.__file__)", env=env)
     assert res.stderr == ""  # importing the same module again is not a replacement
 
     out = _ok(
         "exec",
         "rl",
         "-c",
-        "(pysess_mod is mod is drv_a, Client().get().kind, helper_value(),"
-        " isinstance(old, Client))",
+        "(again is mod is drv_a, drv_a.Client().get().kind, drv_a.helper_value(),"
+        " isinstance(old, drv_a.Client))",
         env=env,
     ).stdout
     assert out.strip() == "(True, 'a2', 'a2', False)"
@@ -133,9 +131,9 @@ def test_import_file_again_reruns_in_same_module(env: dict[str, str], tmp_path: 
 def test_import_file_warns_when_replacing_session_variable(
     env: dict[str, str], tmp_path: Path
 ) -> None:
-    _ok("new", "-n", "sv", "-c", "Response = 1", env=env)
+    _ok("new", "-n", "sv", "-c", "drv_a = 1", env=env)
     res = _ok("exec", "sv", "-c", _imp(tmp_path / "drv_a.py"), env=env)
-    assert "Response from drv_a replaces Response set in the session" in res.stderr
+    assert "drv_a replaces drv_a set in the session" in res.stderr
 
 
 def test_import_file_traceback_shows_file(env: dict[str, str], tmp_path: Path) -> None:
@@ -147,9 +145,13 @@ def test_import_file_traceback_shows_file(env: dict[str, str], tmp_path: Path) -
     assert f'File "{bad}", line 2' in res.stderr
     assert "ValueError: broken driver" in res.stderr
     assert "importlib" not in res.stderr
-    # A failed first import leaves no module and exports nothing.
+    # A failed first import leaves no module and binds nothing.
     out = _ok(
-        "exec", "tb", "-c", "import sys; ('bad_drv' in sys.modules, 'x' in globals())", env=env
+        "exec",
+        "tb",
+        "-c",
+        "import sys; ('bad_drv' in sys.modules, 'bad_drv' in globals())",
+        env=env,
     )
     assert out.stdout.strip() == "(False, False)"
 
@@ -182,7 +184,8 @@ def test_import_file_multiple_files_then_code(env: dict[str, str], tmp_path: Pat
         "-n",
         "mc",
         "-c",
-        _imp(tmp_path / "drv_a.py", tmp_path / "drv_b.py") + "; (helper_value(), make().kind)",
+        _imp(tmp_path / "drv_a.py", tmp_path / "drv_b.py")
+        + "; (drv_a.helper_value(), drv_b.make().kind)",
         env=env,
     )
     assert "('a', 'b')" in res.stdout

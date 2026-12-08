@@ -65,10 +65,10 @@ Put helpers and setup in a file and import it with `pysess.import_file()` when y
 
 ```bash
 pysess new -n dbg -c 'pysess.import_file("/tmp/work/setup.py")'
-pysess exec dbg -c 'client = Client("localhost:5005")'
+pysess exec dbg -c 'client = setup.Client("localhost:5005")'
 ```
 
-`pysess.import_file(path)` imports the file as its own module named after the file (`setup`) and assigns the module and its public names (its `__all__`, else names not starting with `_`) in the session. It returns the module, so as the last line of a step it prints `<module 'setup' from ...>`, confirming what loaded. The file's functions keep using their own module's names, so several imported files do not break each other. If a name replaces one from another file or one you set, a warning names it; reach the replaced one through its module (`setup.Response`). Running a file with `pysess exec dbg FILE` instead runs it in the session's namespace, where files replace each other's names.
+`pysess.import_file(path)` imports the file as its own module named after the file (`setup`) and assigns the module in the session, like `import setup`: use `setup.Client`. Pass `name="s"` to bind it as `s` instead, like `import setup as s`; pass the same `name` when you import it again. It returns the module, so as the last line of a step it prints `<module 'setup' from ...>`, confirming what loaded. Each file keeps its own names, so several imported files do not break each other. Running a file with `pysess exec dbg FILE` instead runs it in the session's namespace, where files replace each other's names.
 
 After you edit the file, import it again with `pysess exec dbg -c 'pysess.import_file("/tmp/work/setup.py")'`, then create objects again: old instances keep the old class. A reload also runs the file's top-level code again, so a file that starts servers or threads starts new ones while the old ones keep running. Guard that code, for example `if "srv" not in globals(): srv = ...`.
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from pysess.cli import _format_idle_duration, _format_repl_cell, build_parser
+from pysess._cli import _format_idle_duration, _format_repl_cell, build_parser
 
 
 @pytest.fixture
@@ -280,6 +280,43 @@ def test_kill_while_job_is_running(runtime_env: dict[str, str]) -> None:
     ps_res = _run_cli("ps", env=runtime_env)
     assert ps_res.returncode == 0
     assert "No active sessions." in ps_res.stdout
+
+
+def test_new_session_survives_exit_of_killed_namesake(runtime_env: dict[str, str]) -> None:
+    """A killed session that is still exiting must not delete files of a new namesake."""
+    ignore_ctrl_c = (
+        "import time\nwhile True:\n    try:\n        time.sleep(1)\n"
+        "    except KeyboardInterrupt:\n        pass"
+    )
+    assert _run_cli("new", "-n", "rc", "-d", "-c", ignore_ctrl_c, env=runtime_env).returncode == 0
+    old_pid = int(_run_cli("ps", "rc", env=runtime_env).stdout.split("pid=")[1].split()[0])
+    assert _run_cli("kill", "rc", env=runtime_env).returncode == 0
+    res = _run_cli("new", "-n", "rc", "-c", "x = 1", env=runtime_env)
+    assert res.returncode == 0, res.stderr
+    new_dir = Path(runtime_env["PYSESS_RUNTIME_DIR"]) / "sessions" / "rc"
+    new_dir.mkdir(parents=True)  # as the new session's private venv would
+
+    try:
+        # The old session exits about 0.5 s after `kill` (it ignores KeyboardInterrupt).
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and _pid_alive(old_pid):
+            time.sleep(0.05)
+        assert not _pid_alive(old_pid)
+
+        res = _run_cli("exec", "rc", "-c", "x", env=runtime_env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "1"
+        assert new_dir.exists()
+    finally:
+        _run_cli("kill", "--all", env=runtime_env)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def test_kill_idle_session(runtime_env: dict[str, str]) -> None:

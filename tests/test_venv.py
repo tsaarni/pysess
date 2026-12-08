@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from pysess.cli import build_parser
+from pysess._cli import build_parser
 
 pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="requires the uv executable")
 

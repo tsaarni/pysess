@@ -39,7 +39,6 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from pysess import _runtime
 from pysess._runtime import Error
@@ -60,12 +59,11 @@ class Venv:
     path: Path
 
     @property
-    def python(self) -> Path:
-        """Path of the venv's `python` executable."""
+    def _python(self) -> Path:
         return self.path / "bin" / "python"
 
     @property
-    def exists(self) -> bool:
+    def _exists(self) -> bool:
         return (self.path / "pyvenv.cfg").exists()
 
     @property
@@ -81,7 +79,7 @@ class Venv:
     @property
     def compatible(self) -> bool:
         """Whether the venv was created for the interpreter running this process."""
-        return os.path.realpath(self.python) == os.path.realpath(sys.executable)
+        return os.path.realpath(self._python) == os.path.realpath(sys.executable)
 
     @property
     def orphaned(self) -> bool:
@@ -89,14 +87,14 @@ class Venv:
         return self.private and not _runtime.is_socket_alive(_runtime.socket_path(self.name))
 
     @property
-    def site_packages(self) -> Path | None:
+    def _site_packages(self) -> Path | None:
         return next(iter(sorted(self.path.glob("lib/python*/site-packages"))), None)
 
     def packages(self) -> dict[str, str]:
         """Return installed distributions as `{name: version}`."""
         import importlib.metadata  # deferred: keeps `import pysess` (and every CLI call) fast
 
-        if (site_dir := self.site_packages) is None:
+        if (site_dir := self._site_packages) is None:
             return {}
         dists = importlib.metadata.distributions(path=[str(site_dir)])
         return dict(sorted((d.metadata["Name"], d.version) for d in dists if d.metadata["Name"]))
@@ -129,14 +127,14 @@ def use(name: str | None = None) -> Venv:
     if name is None:
         if (sid := _runtime.current_session_id) is None:
             raise Error("Private venvs are only available inside a pysess session; use use(name).")
-        venv = Venv(sid, True, _runtime.runtime_dir() / "sessions" / sid / "venv")
+        venv = Venv(sid, True, _runtime.session_dir(sid) / "venv")
     else:
         _runtime.validate_name(name, "venv name")
         venv = Venv(name, False, _runtime.runtime_dir() / "venvs" / name)
 
-    if current() == venv and venv.exists:
+    if current() == venv and venv._exists:
         return venv
-    if not venv.exists:
+    if not venv._exists:
         venv.path.parent.mkdir(parents=True, exist_ok=True)
         # `--allow-existing` tolerates a concurrent or interrupted creation of the same venv.
         _run_uv("venv", "--quiet", "--allow-existing", "--python", sys.executable, str(venv.path))
@@ -194,7 +192,7 @@ def install(*packages: str, upgrade: bool = False) -> None:
     for pkg in packages:
         if not isinstance(pkg, str) or not pkg or pkg.startswith("-"):
             raise Error(f"Invalid package: {pkg!r} (uv options are not accepted).")
-    if _attached is None or not _attached.venv.exists:
+    if _attached is None or not _attached.venv._exists:
         use(_attached.venv.name if _attached and not _attached.venv.private else None)
     assert _attached is not None
     venv = _attached.venv
@@ -202,7 +200,7 @@ def install(*packages: str, upgrade: bool = False) -> None:
         "pip",
         "install",
         "--python",
-        str(venv.python),
+        str(venv._python),
         *(["--upgrade"] if upgrade else []),
         "--",
         *packages,
@@ -234,7 +232,7 @@ def remove(venv: str | Venv) -> None:
         name = _runtime.validate_name(venv, "venv name")
         candidates = [
             Venv(name, False, _runtime.runtime_dir() / "venvs" / name),
-            Venv(name, True, _runtime.runtime_dir() / "sessions" / name / "venv"),
+            Venv(name, True, _runtime.session_dir(name) / "venv"),
         ]
         venv = next((v for v in candidates if v.path.exists()), candidates[0])
     if not venv.path.exists():
@@ -258,7 +256,7 @@ def _add_paths(venv: Venv) -> builtins.list[str]:
 
     They are placed before the interpreter's own site-packages so the venv takes precedence.
     """
-    if (site_dir := venv.site_packages) is None:
+    if (site_dir := venv._site_packages) is None:
         raise Error(f"Venv '{venv.name}' has no site-packages directory.")
     before = set(sys.path)
     site.addsitedir(str(site_dir))
@@ -297,22 +295,3 @@ def _run_uv(*args: str) -> None:
         raise
     if proc.returncode != 0:
         raise Error(f"`uv {args[0]} {args[1]}` failed with exit code {proc.returncode}.")
-
-
-# Hooks used by the session daemon ----------------------------------------------------------
-
-
-def _session_started(session_id: str) -> None:
-    _runtime.current_session_id = session_id
-    _session_ended(session_id)  # drop a private venv left behind by a crashed namesake
-
-
-def _session_ended(session_id: str) -> None:
-    with contextlib.suppress(OSError, Error):
-        shutil.rmtree(_runtime.runtime_dir() / "sessions" / session_id, ignore_errors=True)
-
-
-def _ps_info() -> dict[str, Any] | None:
-    if (venv := current()) is None:
-        return None
-    return {"name": venv.name, "private": venv.private}

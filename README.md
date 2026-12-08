@@ -56,16 +56,15 @@ pysess exec web -c 'req.result(timeout=5).status'     # re-raises the call's exc
 
 ## Importing Files as Modules
 
-`pysess exec ID FILE` runs a file's code in the session namespace, so two helper files that define the same names (`Response`, `api`, `_helper`) replace each other's definitions, and the code run first then uses the other file's. `pysess.import_file(path)` instead imports the file as its own module, named after the file, like `import name; from name import *` for a file that is not on `sys.path`:
+`pysess exec ID FILE` runs a file's code in the session namespace, so two helper files that define the same names (`Response`, `api`, `_helper`) replace each other's definitions. `pysess.import_file(path)` instead imports the file as its own module, like `import name` for a file that is not on `sys.path`:
 
 ```bash
-pysess new -n kc -c 'pysess.import_file("kc_driver.py"); pysess.import_file("bao_driver.py")'
-# pysess.import_file: Response from bao_driver replaces Response from kc_driver
-pysess exec kc -c 'kc_driver.Response'                        # the replaced name, through its module
-pysess exec kc -c 'pysess.import_file(kc_driver.__file__)'      # after editing: rerun in the same module
+pysess new -n kc -c 'pysess.import_file("kc_driver.py")'     # kc_driver.login()
+pysess new -n kc -c 'pysess.import_file("kc_driver.py", name="kc")'   # kc.login(), like `import kc_driver as kc`
+pysess exec kc -c 'pysess.import_file(kc.__file__, name="kc")'        # after editing: rerun in the same module
 ```
 
-The module and the names in its `__all__` (or all names not starting with `_`) are assigned in the session. Replacing a different object set by another import or by the user prints a warning. Importing the same file again reruns it in the same module object, like `importlib.reload()`. Tracebacks show the file's lines. See `help(pysess.import_file)`.
+The function returns the module, so `kc = pysess.import_file("kc_driver.py")` gives both `kc` and `kc_driver`. Importing the same file again reruns it in the same module object, like `importlib.reload()`. Tracebacks show the file's lines. See `help(pysess.import_file)`.
 
 ## Installing Packages at Runtime
 

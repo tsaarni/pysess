@@ -60,6 +60,11 @@ def socket_path(session_id: str) -> Path:
     return runtime_dir() / f"{validate_name(session_id, 'session ID')}.sock"
 
 
+def session_dir(session_id: str) -> Path:
+    """Return the directory of session `session_id`'s files, such as its private venv."""
+    return runtime_dir() / "sessions" / validate_name(session_id, "session ID")
+
+
 def is_socket_alive(sock_path: Path) -> bool:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:

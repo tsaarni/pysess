@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import secrets
+import shutil
 import signal
 import socket
 import string
@@ -30,12 +31,13 @@ from pathlib import Path
 from typing import Any
 
 import pysess
-from pysess import venv
+from pysess import _runtime, venv
 from pysess._runtime import (
     is_socket_alive,
     live_sessions,
     runtime_dir,
     send_request,
+    session_dir,
     socket_path,
     stream_request,
 )
@@ -352,7 +354,13 @@ class SessionDaemon:
         self._server_sock.listen(16)
         self._server_sock.settimeout(0.5)
         self.session_log = _open_session_log(session_id, self.sock_path.parent)
-        venv._session_started(session_id)
+        self._cleanup_lock = threading.Lock()
+        self._cleaned_up = False
+        self._log_lock = threading.Lock()
+
+        _runtime.current_session_id = session_id
+        self.session_dir = session_dir(session_id)  # holds the private venv
+        shutil.rmtree(self.session_dir, ignore_errors=True)  # left behind by a crashed namesake
 
         # File descriptors 1 and 2 are inherited by child processes. Point them at files
         # that responses and the session log read back. `sys.stdout`/`sys.stderr` write to
@@ -374,17 +382,30 @@ class SessionDaemon:
         return {"stdout_delta": self._stdout.read(), "stderr_delta": self._stderr.read()}
 
     def _log_output(self) -> None:
-        self.session_log.write(self._log_stdout.read())
-        self.session_log.write(self._log_stderr.read())
+        # Called from the main thread and from `logs` connections: the lock keeps the
+        # chunks in the order they were read.
+        with self._log_lock:
+            self.session_log.write(self._log_stdout.read())
+            self.session_log.write(self._log_stderr.read())
 
     def _cleanup(self) -> None:
+        """Stop serving and delete the session's files, once.
+
+        Runs before `kill` is answered. The session directory is deleted before the socket:
+        once the socket is gone, a new session with the same name can start and use both
+        paths, so later calls do nothing.
+        """
+        with self._cleanup_lock:
+            if self._cleaned_up:
+                return
+            self._cleaned_up = True
         self._log_output()
         self.session_log.finish()
         with contextlib.suppress(OSError):
             self._server_sock.close()
+        shutil.rmtree(self.session_dir, ignore_errors=True)
         with contextlib.suppress(OSError):
-            if self.sock_path.exists():
-                self.sock_path.unlink()
+            self.sock_path.unlink()
 
     def _interrupt_main_thread(self) -> None:
         main_tid = threading.main_thread().ident
@@ -545,7 +566,7 @@ class SessionDaemon:
                             else round(max(0.0, time.monotonic() - self.last_activity), 1)
                         ),
                         "vars": user_vars,
-                        "venv": venv._ps_info(),
+                        "venv": _venv_info(),
                     },
                     None,
                 )
@@ -572,7 +593,6 @@ class SessionDaemon:
     def _force_exit_watchdog(self) -> None:
         time.sleep(0.5)
         self._cleanup()
-        venv._session_ended(self.session_id)
         with contextlib.suppress(Exception):
             atexit._run_exitfuncs()
         os._exit(0)
@@ -651,9 +671,13 @@ class SessionDaemon:
         finally:
             self.shutdown_event.set()
             self._cleanup()
-            # After `_cleanup()` so `kill` is answered without waiting for the deletion.
-            venv._session_ended(self.session_id)
         return 0
+
+
+def _venv_info() -> dict[str, Any] | None:
+    if (attached := venv.current()) is None:
+        return None
+    return {"name": attached.name, "private": attached.private}
 
 
 def _spawn_daemon(session_id: str) -> None:

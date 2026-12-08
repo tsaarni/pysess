@@ -1,4 +1,4 @@
-"""Import a Python file as its own module and export its names into the session."""
+"""Import a Python file as its own module and bind it in the session."""
 
 from __future__ import annotations
 
@@ -9,25 +9,19 @@ from pathlib import Path
 
 from pysess._runtime import Error
 
-# Session variable name -> (module name, object) last assigned to it by `import_file()`.
-_exported: dict[str, tuple[str, object]] = {}
-
 
 def import_file(path: str | Path, *, name: str | None = None) -> types.ModuleType:
-    """Import the file at `path` as module `name` and export its public names into the session.
+    """Import the file at `path` as module `name` and bind the module in the session.
 
-    Like `import name; from name import *` for a file that is not on `sys.path`:
+    Like `import name` for a file that is not on `sys.path`:
 
     - The file runs in its own module namespace (default name: the file name without `.py`),
-      registered in `sys.modules`. Its functions keep using their own module's names, so
-      files imported into one session do not replace each other's helpers.
-    - The module and the names in its `__all__` (without `__all__`: names not starting with
-      `_`) are assigned in the session's namespace (`__main__`). If that replaces a different
-      object set by another `import_file()` or by you, a warning names it; reach the replaced
-      name through its module, e.g. `kc_driver.Response`.
+      registered in `sys.modules`.
+    - The module is assigned to `name` in the session's namespace (`__main__`), for example
+      `kc_driver.login()`. Pass `name="kc"` to use `kc.login()`, like
+      `import kc_driver as kc`. If `name` replaces a different object, a warning says so.
     - Importing the same file again runs its code again in the same module object, like
-      `importlib.reload()`, and exports its names again. Objects created before keep the
-      old classes.
+      `importlib.reload()`. Objects created before keep the old classes.
 
     Returns the module. Raises `Error` if `name` is not an identifier or is already used by
     a module from another file (pass another `name`).
@@ -64,30 +58,15 @@ def import_file(path: str | Path, *, name: str | None = None) -> types.ModuleTyp
             del sys.modules[mod_name]
             raise
 
-    _export(module, mod_name)
+    _bind(module, mod_name)
     return module
 
 
-def _export(module: types.ModuleType, mod_name: str) -> None:
+def _bind(module: types.ModuleType, mod_name: str) -> None:
     namespace = sys.modules["__main__"].__dict__
-    public = getattr(module, "__all__", None)
-    if public is None:
-        public = [k for k in module.__dict__ if not k.startswith("_")]
-    exports = {mod_name: module, **{k: getattr(module, k) for k in public}}
-
-    for key, value in exports.items():
-        if key in namespace and namespace[key] is not value:
-            previous = _exported.get(key)
-            if previous is None or previous[1] is not namespace[key]:
-                origin = "set in the session"
-            elif previous[0] != mod_name:
-                origin = f"from {previous[0]}"
-            else:
-                origin = None  # reload of the same module
-            if origin is not None:
-                print(
-                    f"pysess.import_file: {key} from {mod_name} replaces {key} {origin}",
-                    file=sys.stderr,
-                )
-        namespace[key] = value
-        _exported[key] = (mod_name, value)
+    if mod_name in namespace and namespace[mod_name] is not module:
+        print(
+            f"pysess.import_file: {mod_name} replaces {mod_name} set in the session",
+            file=sys.stderr,
+        )
+    namespace[mod_name] = module
