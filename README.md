@@ -37,7 +37,7 @@ uv tool uninstall pysess
 | `pysess wait ID [-t SEC]` | Wait for a background step in `ID` up to `-t`/`--timeout` (default `30`s; `-t 0` to poll). |
 | `pysess cancel ID` | Interrupt the running step in `ID` with `KeyboardInterrupt` and keep the session state. |
 | `pysess ps [ID]` | List active sessions, or inspect `ID` for state, running location, idle time, variables, and venv packages. |
-| `pysess logs ID [-f] [--tail N]` | Show or follow (`-f`) session `ID`'s live REPL transcript (`--tail N` for last `N` lines). |
+| `pysess logs ID [-f \| --md] [--tail N]` | Show or follow (`-f`) session `ID`'s live REPL transcript (`--tail N` for last `N` lines), or print it as Markdown (`--md`). |
 | `pysess kill [ID \| --all]` | Stop session `ID` (or all sessions with `--all`) and remove socket files. |
 | `pysess venv ls` | List venvs created with the `pysess.venv` Python API, including Python version, size, and packages. |
 | `pysess venv rm NAME... \| --all` | Remove shared venvs, or private venvs from dead sessions. |
@@ -86,6 +86,12 @@ pysess logs my-session -f   # stream live (add --tail N for the last N lines)
 # # pysess 2026-11-17T20:26:37+02:00
 # >>> x + y
 # 42
+```
+
+To share a transcript, for example as a gist, print it as Markdown with `--md`. Each step becomes a `pycon` code block with its timestamp in small text above it:
+
+```bash
+pysess logs my-session --md > my-session.md
 ```
 
 ## Configuration

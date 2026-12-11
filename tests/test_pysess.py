@@ -14,7 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from pysess._cli import _format_idle_duration, _format_repl_cell, build_parser
+from pysess._cli import (
+    _format_idle_duration,
+    _format_repl_cell,
+    _transcript_to_markdown,
+    build_parser,
+)
 
 
 @pytest.fixture
@@ -732,3 +737,46 @@ def test_logs_color_formatting(runtime_env: dict[str, str]) -> None:
         assert "\033[" not in disabled.stdout
     finally:
         _run_cli("kill", "colorlog", env=runtime_env)
+
+
+def test_transcript_to_markdown() -> None:
+    transcript = (
+        "# pysess 2026-11-17T20:26:36+02:00\n"
+        ">>> x = 40\n"
+        "... y = 2\n"
+        "# pysess 2026-11-17T20:26:37+02:00\n"
+        ">>> print('```')\n"
+        "```\n"
+        "# pysess <not-a-timestamp>\n"
+        ">>> pass\n"
+    )
+    assert _transcript_to_markdown(transcript) == (
+        "<sub>2026-11-17 20:26:36</sub>\n\n"
+        "```pycon\n>>> x = 40\n... y = 2\n```\n\n"
+        "<sub>2026-11-17 20:26:37</sub>\n\n"
+        "````pycon\n>>> print('```')\n```\n````\n\n"
+        "<sub>&lt;not-a-timestamp&gt;</sub>\n\n"
+        "```pycon\n>>> pass\n```\n"
+    )
+    # Output before the first step header (`--tail`) gets its own block.
+    assert _transcript_to_markdown("late\n") == "```pycon\nlate\n```\n"
+    assert _transcript_to_markdown("") == ""
+
+
+def test_logs_markdown(runtime_env: dict[str, str]) -> None:
+    res = _run_cli("new", "-n", "mdlog", "-c", "print('hello')", env=runtime_env)
+    assert res.returncode == 0, res.stderr
+    try:
+        md = _run_cli("logs", "mdlog", "--md", env={**runtime_env, "FORCE_COLOR": "1"})
+        assert md.returncode == 0, md.stderr
+        assert re.fullmatch(
+            r"<sub>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}</sub>\n\n"
+            r"```pycon\n>>> print\('hello'\)\nhello\n```\n",
+            md.stdout,
+        ), md.stdout
+
+        both = _run_cli("logs", "mdlog", "--md", "-f", env=runtime_env)
+        assert both.returncode == 2
+        assert "not allowed with argument" in both.stderr
+    finally:
+        _run_cli("kill", "mdlog", env=runtime_env)

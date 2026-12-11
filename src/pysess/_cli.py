@@ -9,10 +9,12 @@ import builtins
 import codecs
 import contextlib
 import fcntl
+import html
 import io
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import signal
@@ -776,6 +778,53 @@ class _LogColorizer:
         return self._color_line(tail) if tail and self._at_bol else tail
 
 
+def _transcript_to_markdown(text: str) -> str:
+    """Convert a REPL transcript into Markdown with one `pycon` code block per step.
+
+    Each step's timestamp goes in a small `<sub>` line above its block.
+    """
+    steps: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in text.splitlines():
+        if line.startswith("# pysess "):
+            stamp = line.removeprefix("# pysess ")
+            with contextlib.suppress(ValueError):
+                stamp = datetime.fromisoformat(stamp).strftime("%Y-%m-%d %H:%M:%S")
+            steps.append((stamp, []))
+        else:
+            steps[-1][1].append(line)
+
+    blocks: list[str] = []
+    for stamp, lines in steps:
+        body = "\n".join(lines).strip("\n")
+        if not body:
+            continue
+        # Longer than any backtick run in the body, so output cannot close the block.
+        longest = max((len(run) for run in re.findall(r"`+", body)), default=0)
+        fence = "`" * max(3, longest + 1)
+        caption = f"<sub>{html.escape(stamp)}</sub>\n\n" if stamp is not None else ""
+        blocks.append(f"{caption}{fence}pycon\n{body}\n{fence}\n")
+    return "\n".join(blocks)
+
+
+def _stream_logs(session_id: str, payload: dict[str, Any]) -> None:
+    """Print the transcript as it arrives, colorized on a TTY, until it ends or Ctrl-C."""
+    colorizer = _LogColorizer() if _use_color() else None
+    try:
+        for chunk in stream_request(session_id, payload):
+            if colorizer is not None:
+                if rendered := colorizer.feed(chunk):
+                    sys.stdout.write(rendered)
+                    sys.stdout.flush()
+            else:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+        if colorizer is not None and (tail := colorizer.flush()):
+            sys.stdout.write(tail)
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        pass
+
+
 def _format_idle_duration(seconds: float) -> str:
     """Format an idle duration in whole seconds using compact human units."""
     total = max(0, int(seconds))
@@ -1004,11 +1053,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show or follow a session's REPL transcript.",
     )
     logs_parser.add_argument("session_id", metavar="ID", help="Target session ID.")
-    logs_parser.add_argument(
+    logs_format = logs_parser.add_mutually_exclusive_group()
+    logs_format.add_argument(
         "-f",
         "--follow",
         action="store_true",
         help="Stream new transcript output live until the session exits or Ctrl-C.",
+    )
+    logs_format.add_argument(
+        "--md",
+        action="store_true",
+        help="Print the transcript as Markdown, for example to share as a gist.",
     )
     logs_parser.add_argument(
         "--tail",
@@ -1182,21 +1237,11 @@ def main(argv: list[str] | None = None) -> None:
             payload: dict[str, Any] = {"op": "logs", "follow": args.follow}
             if args.tail is not None:
                 payload["tail"] = args.tail
-            colorizer = _LogColorizer() if _use_color() else None
-            try:
-                for chunk in stream_request(args.session_id, payload):
-                    if colorizer is not None:
-                        if rendered := colorizer.feed(chunk):
-                            sys.stdout.write(rendered)
-                            sys.stdout.flush()
-                    else:
-                        sys.stdout.buffer.write(chunk)
-                        sys.stdout.buffer.flush()
-                if colorizer is not None and (tail := colorizer.flush()):
-                    sys.stdout.write(tail)
-                    sys.stdout.flush()
-            except KeyboardInterrupt:
-                pass
+            if args.md:
+                data = b"".join(stream_request(args.session_id, payload))
+                sys.stdout.write(_transcript_to_markdown(data.decode("utf-8", errors="replace")))
+            else:
+                _stream_logs(args.session_id, payload)
             rc = 0
         elif args.command == "venv":
             rc = _cmd_venv(args)
