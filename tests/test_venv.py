@@ -110,6 +110,7 @@ def test_private_venv_install_at_runtime_and_cleanup_on_kill(
     assert res.stdout.strip() == "{'alpha': '1.0'}"
 
     assert "venv=private" in _ok("ps", env=env).stdout
+    assert "packages:\n  alpha  1.0\n" in _ok("ps", "s1", env=env).stdout
     ls = _ok("venv", "ls", env=env).stdout
     assert ls.startswith("s1  private")
     assert "packages=1" in ls

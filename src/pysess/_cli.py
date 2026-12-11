@@ -818,6 +818,17 @@ def _format_ps_venv(info: dict[str, Any] | None) -> str:
     return "venv=private" if info.get("private") else f"venv={info['name']}"
 
 
+def _print_table(title: str, items: dict[str, str]) -> None:
+    """Print `items` as an indented two-column table sorted by key, under `title:`."""
+    if not items:
+        print(f"{title}: (none)")
+        return
+    print(f"{title}:")
+    width = max(len(key) for key in items)
+    for key, value in sorted(items.items()):
+        print(f"  {key:<{width}}  {value}")
+
+
 def _format_ps_rows(rows: list[dict[str, Any]]) -> list[str]:
     table = [
         [
@@ -1155,13 +1166,10 @@ def main(argv: list[str] | None = None) -> None:
             if args.session_id:
                 resp = send_request(args.session_id, {"op": "ps"})
                 print(_format_ps_rows([resp])[0])
-                if user_vars := resp.get("vars", {}):
-                    print("vars:")
-                    width = max(len(name) for name in user_vars)
-                    for name, type_name in sorted(user_vars.items()):
-                        print(f"  {name:<{width}}  {type_name}")
-                else:
-                    print("vars: (none)")
+                _print_table("vars", resp.get("vars", {}))
+                if info := resp.get("venv"):
+                    attached = venv._venv(info["name"], private=info["private"])
+                    _print_table("packages", attached.packages())
             else:
                 rows = list(live_sessions())
                 if rows:

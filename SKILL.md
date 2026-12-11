@@ -57,7 +57,7 @@ pysess kill web
 - Output that background processes or threads write after their step finished appears at the start of the next `exec` or `wait`. Redirect noisy background processes (e.g. `Popen(..., stdout=subprocess.DEVNULL)` or a log file) to keep later output clean.
 - The working directory is fixed when the session is created; `cd` in the calling shell does not change it. Use absolute paths.
 - Sessions exit after 1 hour without activity (`PYSESS_IDLE_TIMEOUT`), and all state is lost. See Patterns for recreating a session.
-- Use `pysess ps [<id>]` to inspect sessions, blocked locations, and variables; use `pysess kill <id>` or `pysess kill --all` to clean up.
+- Use `pysess ps [<id>]` to inspect sessions, blocked locations, variables, and packages of the attached venv; use `pysess kill <id>` or `pysess kill --all` to clean up.
 
 ## Patterns
 

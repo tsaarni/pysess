@@ -36,7 +36,7 @@ uv tool uninstall pysess
 | `pysess exec ID [-t SEC \| -d] [-c CODE \| FILE]` | Run code in `ID` (reads `stdin` by default). Wait up to `-t`/`--timeout` (default `10`s), or pass `-d`/`--detach` to run in the background. |
 | `pysess wait ID [-t SEC]` | Wait for a background step in `ID` up to `-t`/`--timeout` (default `30`s; `-t 0` to poll). |
 | `pysess cancel ID` | Interrupt the running step in `ID` with `KeyboardInterrupt` and keep the session state. |
-| `pysess ps [ID]` | List active sessions, or inspect `ID` for state, running location, idle time, and variables. |
+| `pysess ps [ID]` | List active sessions, or inspect `ID` for state, running location, idle time, variables, and venv packages. |
 | `pysess logs ID [-f] [--tail N]` | Show or follow (`-f`) session `ID`'s live REPL transcript (`--tail N` for last `N` lines). |
 | `pysess kill [ID \| --all]` | Stop session `ID` (or all sessions with `--all`) and remove socket files. |
 | `pysess venv ls` | List venvs created with the `pysess.venv` Python API, including Python version, size, and packages. |

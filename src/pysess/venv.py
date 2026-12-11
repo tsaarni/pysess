@@ -127,10 +127,9 @@ def use(name: str | None = None) -> Venv:
     if name is None:
         if (sid := _runtime.current_session_id) is None:
             raise Error("Private venvs are only available inside a pysess session; use use(name).")
-        venv = Venv(sid, True, _runtime.session_dir(sid) / "venv")
+        venv = _venv(sid, private=True)
     else:
-        _runtime.validate_name(name, "venv name")
-        venv = Venv(name, False, _runtime.runtime_dir() / "venvs" / name)
+        venv = _venv(_runtime.validate_name(name, "venv name"), private=False)
 
     if current() == venv and venv._exists:
         return venv
@@ -230,10 +229,7 @@ def remove(venv: str | Venv) -> None:
     """
     if isinstance(venv, str):
         name = _runtime.validate_name(venv, "venv name")
-        candidates = [
-            Venv(name, False, _runtime.runtime_dir() / "venvs" / name),
-            Venv(name, True, _runtime.session_dir(name) / "venv"),
-        ]
+        candidates = [_venv(name, private=False), _venv(name, private=True)]
         venv = next((v for v in candidates if v.path.exists()), candidates[0])
     if not venv.path.exists():
         raise Error(f"Venv '{venv.name}' not found.")
@@ -245,6 +241,13 @@ def remove(venv: str | Venv) -> None:
 
 
 # Internal helpers ------------------------------------------------------------------------
+
+
+def _venv(name: str, *, private: bool) -> Venv:
+    """Return the venv for a shared venv name, or for a session ID if `private`."""
+    if private:
+        return Venv(name, True, _runtime.session_dir(name) / "venv")
+    return Venv(name, False, _runtime.runtime_dir() / "venvs" / name)
 
 
 def _path_entries() -> builtins.list[str]:
