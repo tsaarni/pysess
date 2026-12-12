@@ -29,12 +29,23 @@ def finished() -> int:
         return _finished
 
 
-def wait_finished(after: int, timeout: float) -> None:
-    """Wait until more than `after` calls have finished, or none is running."""
+def wait_finished(after: int, timeout: float, step_done: Callable[[], bool] | None = None) -> None:
+    """Wait until more than `after` calls have finished or `step_done()` is true.
+
+    Without `step_done` (no step to wait for), also return when no call is running.
+    """
     deadline = time.monotonic() + timeout
     with _changed:
-        while _finished <= after and _running and time.monotonic() < deadline:
+        while _finished <= after and time.monotonic() < deadline:
+            if step_done() if step_done is not None else not _running:
+                break
             _changed.wait(deadline - time.monotonic())
+
+
+def notify() -> None:
+    """Wake `wait_finished` callers to recheck `step_done`."""
+    with _changed:
+        _changed.notify_all()
 
 
 def _say(number: int, text: str) -> None:

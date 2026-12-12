@@ -7,14 +7,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from conftest import wait_exit
 
 from pysess._cli import build_parser
+
+if TYPE_CHECKING:
+    from conftest import Gate
 
 pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="requires the uv executable")
 
@@ -48,13 +52,6 @@ def _ok(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     res = _cli(*args, env=env)
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
     return res
-
-
-def _wait_gone(path: Path) -> None:
-    deadline = time.monotonic() + 5.0
-    while path.exists():
-        assert time.monotonic() < deadline, f"{path} still exists"
-        time.sleep(0.05)
 
 
 def _wheel(directory: Path, name: str, files: dict[str, str]) -> str:
@@ -121,8 +118,10 @@ def test_private_venv_install_at_runtime_and_cleanup_on_kill(
 
     root = Path(env["PYSESS_RUNTIME_DIR"]) / "sessions" / "s1"
     assert (root / "venv" / "pyvenv.cfg").exists()
+    pid = int(_ok("ps", "s1", env=env).stdout.split("pid=")[1].split()[0])
     assert "[pysess: s1 | killed]" in _ok("kill", "s1", env=env).stdout
-    _wait_gone(root)
+    wait_exit(pid)
+    assert not root.exists()
     assert _ok("venv", "ls", env=env).stdout.strip() == "No venvs."
 
 
@@ -272,16 +271,20 @@ def test_pysess_uv_override_and_upgrade_flag(env: dict[str, str], tmp_path: Path
     assert args[-3:] == ["--upgrade", "--", "alpha"]
 
 
-def test_cancel_during_install(env: dict[str, str], tmp_path: Path) -> None:
-    fake = _fake_uv(tmp_path, "echo fake-start\nexec sleep 30")
+def test_cancel_during_install(
+    env: dict[str, str], tmp_path: Path, gate: Callable[[], Gate]
+) -> None:
+    started = gate()
+    fake = _fake_uv(tmp_path, f"echo fake-start\necho > {started.path}\nexec sleep 30")
     setup = f"import os, pysess\npysess.venv.use('x')\nos.environ['PYSESS_UV'] = {fake!r}"
     _ok("new", "-n", "s1", "-t", "30", "-c", setup, env=env)
 
-    res = _ok("exec", "s1", "-t", "1", "-c", "pysess.venv.install('alpha')", env=env)
-    assert "fake-start" in res.stderr
+    res = _ok("exec", "s1", "-d", "-c", "pysess.venv.install('alpha')", env=env)
     assert "[pysess: s1 | running" in res.stdout
+    started.passed()
 
     cancelled = _cli("cancel", "s1", env=env)
+    assert "fake-start" in cancelled.stderr
     assert "`uv pip install` interrupted; the venv may be partially updated" in cancelled.stderr
     assert "KeyboardInterrupt" in cancelled.stderr
     assert _ok("exec", "s1", "-c", "1 + 1", env=env).stdout.strip() == "2"

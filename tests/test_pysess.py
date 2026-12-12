@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import os
+import queue
 import re
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from conftest import wait_exit
+
+if TYPE_CHECKING:
+    from conftest import Gate
 
 from pysess._cli import (
     _format_idle_duration,
@@ -128,14 +135,15 @@ def test_traceback_strips_internal_frames(runtime_env: dict[str, str]) -> None:
 
 
 def test_slow_call_detach_location_incremental_wait_and_busy_guard(
-    runtime_env: dict[str, str],
+    runtime_env: dict[str, str], gate: Callable[[], Gate]
 ) -> None:
-    res = _run_cli("new", "-c", "import time", env=runtime_env)
+    res = _run_cli("new", env=runtime_env)
     assert res.returncode == 0
     sid = _extract_session_id(res.stdout)
 
     try:
-        code = "print('step1', flush=True)\ntime.sleep(0.5)\nprint('step2', flush=True)\n'done'"
+        step = gate()
+        code = f"print('step1', flush=True)\n{step.wait}\nprint('step2', flush=True)\n'done'"
         res = _run_cli("exec", sid, "-t", "0.15", "-c", code, env=runtime_env)
         assert res.returncode == 0
         assert "step1" in res.stdout
@@ -150,6 +158,7 @@ def test_slow_call_detach_location_incremental_wait_and_busy_guard(
         assert poll.returncode == 0
         assert "step1" not in poll.stdout
 
+        step.open()
         done = _run_cli("wait", sid, "-t", "5", env=runtime_env)
         assert done.returncode == 0
         assert "step2" in done.stdout
@@ -168,8 +177,8 @@ def test_blocking_server_accept_and_auto_flush_on_next_exec(
         "conn, addr = srv.accept()\n"
         "msg = conn.recv(64)\n"
         "print('received:', msg.decode(), flush=True)\n"
-        "conn.close()\n"
         "srv.close()\n"
+        "conn.close()\n"  # last: the client's EOF means the step is done
     )
     res = _run_cli("new", "-t", "0.2", "-c", setup, env=runtime_env)
     assert res.returncode == 0
@@ -184,8 +193,7 @@ def test_blocking_server_accept_and_auto_flush_on_next_exec(
 
         with socket.create_connection(("127.0.0.1", port), timeout=2.0) as client:
             client.sendall(b"hello_from_client")
-
-        time.sleep(0.1)
+            assert client.recv(1) == b""
 
         # Jump straight to the next `exec` without calling `wait`:
         follow_up = _run_cli("exec", sid, "-c", "msg", env=runtime_env)
@@ -202,7 +210,7 @@ def test_cancel_interrupts_blocking_call(runtime_env: dict[str, str]) -> None:
     sid = _extract_session_id(res.stdout)
 
     try:
-        res = _run_cli("exec", sid, "-t", "0.1", "-c", "time.sleep(30)", env=runtime_env)
+        res = _run_cli("exec", sid, "-d", "-c", "time.sleep(30)", env=runtime_env)
         assert res.returncode == 0
         assert f"[pysess: {sid} | running" in res.stdout
 
@@ -251,16 +259,13 @@ def test_idle_timeout_triggers_clean_exit_and_atexit(
 ) -> None:
     marker = tmp_path / "atexit.txt"
     env = dict(runtime_env)
-    env["PYSESS_IDLE_TIMEOUT"] = "0.4"
+    env["PYSESS_IDLE_TIMEOUT"] = "0.1"
 
     code = f"import atexit\natexit.register(lambda: open({str(marker)!r}, 'w').write('closed'))"
     res = _run_cli("new", "-c", code, env=env)
     assert res.returncode == 0
     sid = _extract_session_id(res.stdout)
-
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and not marker.exists():
-        time.sleep(0.05)
+    wait_exit(int(_run_cli("ps", sid, env=env).stdout.split("pid=")[1].split()[0]))
 
     assert marker.exists()
     assert marker.read_text() == "closed"
@@ -270,23 +275,21 @@ def test_idle_timeout_triggers_clean_exit_and_atexit(
 
 
 def test_idle_timeout_set_in_session_and_kept_by_running_bg_call(
-    runtime_env: dict[str, str],
+    runtime_env: dict[str, str], gate: Callable[[], Gate]
 ) -> None:
-    code = "import time\nf = pysess.bg(time.sleep, 1)\n"
-    code += "(pysess.idle_timeout(), pysess.idle_timeout(0.3))"
+    bg_gate = gate()
+    code = f"f = pysess.bg(lambda: {bg_gate.wait})\n"
+    code += "(pysess.idle_timeout(), pysess.idle_timeout(0.1))"
     res = _run_cli("new", "-c", code, env=runtime_env)
     assert res.returncode == 0
     assert "(3600.0, 3600.0)" in res.stdout  # get, then set (returns the old value)
     sid = _extract_session_id(res.stdout)
 
-    # Outlives its 0.3 s idle timeout (checked every 0.5 s) while the bg call runs.
-    out = _run_cli("wait", sid, "-t", "10", env=runtime_env).stdout
-    assert "bg#1 done" in out
+    time.sleep(0.7)  # past the 0.1 s timeout and a 0.5 s idle check: the bg call keeps it
+    assert _run_cli("ps", sid, env=runtime_env).returncode == 0  # `ps` is not activity
 
-    deadline = time.monotonic() + 5.0  # idle again: exits
-    while _run_cli("exec", sid, "-c", "1", env=runtime_env).returncode == 0:
-        assert time.monotonic() < deadline
-        time.sleep(0.1)
+    bg_gate.open()  # idle again: exits, which ends the follower
+    _run_cli("logs", sid, "-f", "--tail", "0", env=runtime_env)
 
 
 def test_idle_timeout_outside_session_raises() -> None:
@@ -301,7 +304,7 @@ def test_kill_while_job_is_running(runtime_env: dict[str, str]) -> None:
     assert res.returncode == 0
     sid = _extract_session_id(res.stdout)
 
-    res = _run_cli("exec", sid, "-t", "0.1", "-c", "time.sleep(30)", env=runtime_env)
+    res = _run_cli("exec", sid, "-d", "-c", "time.sleep(30)", env=runtime_env)
     assert res.returncode == 0
     assert f"[pysess: {sid} | running" in res.stdout
 
@@ -329,11 +332,7 @@ def test_new_session_survives_exit_of_killed_namesake(runtime_env: dict[str, str
     new_dir.mkdir(parents=True)  # as the new session's private venv would
 
     try:
-        # The old session exits about 0.5 s after `kill` (it ignores KeyboardInterrupt).
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and _pid_alive(old_pid):
-            time.sleep(0.05)
-        assert not _pid_alive(old_pid)
+        wait_exit(old_pid)  # about 0.5 s after `kill`: it ignores KeyboardInterrupt
 
         res = _run_cli("exec", "rc", "-c", "x", env=runtime_env)
         assert res.returncode == 0, res.stderr
@@ -341,14 +340,6 @@ def test_new_session_survives_exit_of_killed_namesake(runtime_env: dict[str, str
         assert new_dir.exists()
     finally:
         _run_cli("kill", "--all", env=runtime_env)
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def test_kill_idle_session(runtime_env: dict[str, str]) -> None:
@@ -449,38 +440,26 @@ def test_format_idle_duration() -> None:
     assert _format_idle_duration(90000.0) == "1d1h"
 
 
-def test_detach_flag_on_new_and_exec(runtime_env: dict[str, str]) -> None:
-    start = time.monotonic()
-    res = _run_cli(
-        "new",
-        "-d",
-        "-c",
-        "import time\ntime.sleep(0.25)\nprint('new_done', flush=True)\n",
-        env=runtime_env,
-    )
-    elapsed = time.monotonic() - start
+def test_detach_flag_on_new_and_exec(runtime_env: dict[str, str], gate: Callable[[], Gate]) -> None:
+    g1, g2 = gate(), gate()
+    res = _run_cli("new", "-d", "-c", f"{g1.wait}\nprint('new_done')", env=runtime_env)
     assert res.returncode == 0, res.stderr
-    assert elapsed < 1.5
     sid = _extract_session_id(res.stdout)
     assert f"[pysess: {sid} | running" in res.stdout
 
     try:
-        wait_res = _run_cli("wait", sid, "--timeout", "5", env=runtime_env)
+        g1.open()
+        wait_res = _run_cli("wait", sid, "--timeout", "10", env=runtime_env)
         assert wait_res.returncode == 0, wait_res.stderr
         assert "new_done" in wait_res.stdout
 
-        exec_res = _run_cli(
-            "exec",
-            sid,
-            "--detach",
-            "-c",
-            "time.sleep(0.2)\nprint('exec_done', flush=True)\n",
-            env=runtime_env,
-        )
+        code = f"{g2.wait}\nprint('exec_done')"
+        exec_res = _run_cli("exec", sid, "--detach", "-c", code, env=runtime_env)
         assert exec_res.returncode == 0, exec_res.stderr
         assert f"[pysess: {sid} | running" in exec_res.stdout
 
-        wait_res2 = _run_cli("wait", sid, "-t", "5", env=runtime_env)
+        g2.open()
+        wait_res2 = _run_cli("wait", sid, "-t", "10", env=runtime_env)
         assert wait_res2.returncode == 0, wait_res2.stderr
         assert "exec_done" in wait_res2.stdout
     finally:
@@ -612,7 +591,10 @@ def test_fd_level_output_from_subprocesses_is_captured(runtime_env: dict[str, st
         _run_cli("kill", "fdcap", env=runtime_env)
 
 
-def test_output_after_step_finished_is_delivered_later(runtime_env: dict[str, str]) -> None:
+def test_output_after_step_finished_is_delivered_later(
+    runtime_env: dict[str, str], gate: Callable[[], Gate]
+) -> None:
+    go, printed = gate(), gate()
     res = _run_cli("new", "-n", "late", "-c", "import subprocess", env=runtime_env)
     assert res.returncode == 0, res.stderr
     try:
@@ -620,12 +602,14 @@ def test_output_after_step_finished_is_delivered_later(runtime_env: dict[str, st
             "exec",
             "late",
             "-c",
-            "p = subprocess.Popen(['sh', '-c', 'sleep 0.3; echo late-out'])",
+            f"sh = 'read _ < {go.path}; echo late-out; echo > {printed.path}'\n"
+            "p = subprocess.Popen(['sh', '-c', sh])",
             env=runtime_env,
         )
         assert res.returncode == 0, res.stderr
         assert "late-out" not in res.stdout
-        time.sleep(0.6)
+        go.open()
+        printed.passed()
 
         res = _run_cli("exec", "late", "-c", "p.wait()", env=runtime_env)
         assert res.returncode == 0, res.stderr
@@ -687,50 +671,47 @@ def test_logs_shows_transcript_and_tail(runtime_env: dict[str, str]) -> None:
     assert "not found" in missing.stderr
 
 
-def test_logs_follow_streams_live_output_and_exits_on_kill(runtime_env: dict[str, str]) -> None:
-    res = _run_cli("new", "-n", "live", "-c", "import time", env=runtime_env)
+def test_logs_follow_streams_live_output_and_exits_on_kill(
+    runtime_env: dict[str, str], gate: Callable[[], Gate]
+) -> None:
+    res = _run_cli("new", "-n", "live", "-c", "'ready'", env=runtime_env)
     assert res.returncode == 0, res.stderr
     follower = subprocess.Popen(
-        [sys.executable, "-m", "pysess", "logs", "live", "-f", "--tail", "0"],
+        [sys.executable, "-m", "pysess", "logs", "live", "-f"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         env=runtime_env,
     )
-    try:
-        # Give the follower a moment to attach before starting the slow detached step.
-        time.sleep(0.15)
-        step = _run_cli(
-            "exec",
-            "live",
-            "-d",
-            "-c",
-            "print('tick-1', flush=True)\ntime.sleep(0.6)\nprint('tick-2', flush=True)",
-            env=runtime_env,
-        )
-        assert step.returncode == 0, step.stderr
+    lines: queue.Queue[str] = queue.Queue()
+    assert follower.stdout is not None
+    stdout = follower.stdout
+    threading.Thread(target=lambda: [lines.put(x) for x in stdout], daemon=True).start()
 
-        # Read lines as they stream: tick-1 must arrive while the step is still sleeping.
-        assert follower.stdout is not None
+    def read_until(text: str) -> list[str]:
         seen: list[str] = []
-        t0 = time.monotonic()
-        while True:
-            line = follower.stdout.readline()
-            assert line != "", "follower closed before tick-1"
-            seen.append(line.rstrip("\n"))
-            if "tick-1" in line:
-                break
-        assert time.monotonic() - t0 < 0.5, f"tick-1 arrived too late: {seen}"
+        while not seen or text not in seen[-1]:
+            try:
+                seen.append(lines.get(timeout=10))
+            except queue.Empty:
+                pytest.fail(f"no {text!r} from follower, got: {seen}")
+        return seen
 
+    try:
+        read_until("'ready'")  # the follower is attached
+        step_gate = gate()  # tick-1 streams while the step still runs
+        code = f"print('tick-1', flush=True)\n{step_gate.wait}\nprint('tick-2', flush=True)"
+        step = _run_cli("exec", "live", "-d", "-c", code, env=runtime_env)
+        assert step.returncode == 0, step.stderr
+        read_until("tick-1")
+
+        step_gate.open()
         wait_res = _run_cli("wait", "live", "-t", "5", env=runtime_env)
         assert wait_res.returncode == 0, wait_res.stderr
-        _run_cli("kill", "live", env=runtime_env)
+        read_until("tick-2")
 
-        rest, stderr = follower.communicate(timeout=5)
-        assert follower.returncode == 0, stderr
-        full = "\n".join(seen) + "\n" + rest
-        assert "tick-1" in full
-        assert "tick-2" in full
+        _run_cli("kill", "live", env=runtime_env)
+        assert follower.wait(timeout=5) == 0
     finally:
         if follower.poll() is None:
             follower.kill()

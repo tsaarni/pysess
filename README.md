@@ -34,7 +34,7 @@ uv tool uninstall pysess
 | --- | --- |
 | `pysess new [-n NAME] [-t SEC \| -d] [-c CODE \| FILE]` | Start a new session (random ID or `-n`/`--name`) and optionally run code from `-c`, `FILE`, or `stdin`. |
 | `pysess exec ID [-t SEC \| -d] [-c CODE \| FILE]` | Run code in `ID` (reads `stdin` by default). Wait up to `-t`/`--timeout` (default `10`s), or pass `-d`/`--detach` to run in the background. |
-| `pysess wait ID [-t SEC]` | Wait for a background step or `pysess.bg` call in `ID` up to `-t`/`--timeout` (default `30`s; `-t 0` to poll). |
+| `pysess wait ID [-t SEC]` | Wait until a background step or `pysess.bg` call in `ID` finishes, whichever is first, up to `-t`/`--timeout` (default `30`s; `-t 0` to poll). |
 | `pysess cancel ID` | Interrupt the running step in `ID` with `KeyboardInterrupt` and keep the session state. |
 | `pysess ps [ID]` | List active sessions, or inspect `ID` for state, running location, idle time, variables, and venv packages. |
 | `pysess logs ID [-f \| --md] [--tail N]` | Show or follow (`-f`) session `ID`'s live REPL transcript (`--tail N` for last `N` lines), or print it as Markdown (`--md`). |

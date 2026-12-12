@@ -91,6 +91,18 @@ pysess wait cq -t 3600
 # [pysess: cq | bg#1 done (221.4s): build('/src') -> <Database /src>]
 ```
 
+With a `-d` step running too, `wait` returns on whichever finishes first:
+
+```bash
+pysess exec s -c 'f = pysess.bg(time.sleep, 1)'
+pysess exec s -d -c 'time.sleep(4); print("step done")'
+pysess wait s -t 10
+# [pysess: s | bg#1 done (1.0s): sleep(1) -> None]
+# [pysess: s | running (0.8s) at <repl>:1 - use 'pysess wait s' or 'pysess cancel s']
+pysess wait s -t 10
+# step done
+```
+
 `pysess kill` ends the session even while a `bg` call is blocked; `ThreadPoolExecutor` threads would keep the process alive until the call returns. A `Future` cannot stop a call that is running; give the call its own timeout.
 
 Use `-d` instead when the step itself is the blocking part and you do not need the session until it finishes.

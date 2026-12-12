@@ -526,10 +526,11 @@ class SessionDaemon:
             timeout = float(req.get("timeout", DEFAULT_WAIT_TIMEOUT))
             with self.state_lock:
                 job = self.current_job
+            # Return on whichever finishes first: the step, or a `pysess.bg` call.
+            step_done = None
             if job is not None and not job.result_delivered:
-                job.done_event.wait(timeout=max(0.0, timeout))
-            else:  # no step to wait for: wait for a `pysess.bg` call
-                _bg.wait_finished(self._bg_reported, max(0.0, timeout))
+                step_done = job.done_event.is_set
+            _bg.wait_finished(self._bg_reported, max(0.0, timeout), step_done)
             with self.state_lock:
                 if job is None or (job.done_event.is_set() and job.result_delivered):
                     return ({"status": "idle", "bg": _bg.running(), **self._output_delta()}, None)
@@ -673,6 +674,7 @@ class SessionDaemon:
                         self.last_activity = time.monotonic()
                     job.finished_at = time.monotonic()
                     job.done_event.set()
+                    _bg.notify()  # wake `wait` callers
 
                 if exited_via_sys_exit:
                     job.delivered_event.wait(timeout=1.0)
