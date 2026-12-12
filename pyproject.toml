@@ -28,6 +28,7 @@ pysess = "pysess._cli:main"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.5",
     "ty>=0.0.104",
 ]
@@ -50,4 +51,4 @@ select = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers"]
+addopts = ["-ra", "--strict-markers", "-n", "auto"]

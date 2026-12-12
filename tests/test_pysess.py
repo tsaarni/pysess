@@ -269,18 +269,24 @@ def test_idle_timeout_triggers_clean_exit_and_atexit(
     assert missing.returncode == 1
 
 
-def test_idle_timeout_can_be_changed_in_session(runtime_env: dict[str, str]) -> None:
-    res = _run_cli(
-        "new", "-c", "(pysess.idle_timeout(), pysess.idle_timeout(0.3))", env=runtime_env
-    )
+def test_idle_timeout_set_in_session_and_kept_by_running_bg_call(
+    runtime_env: dict[str, str],
+) -> None:
+    code = "import time\nf = pysess.bg(time.sleep, 1)\n"
+    code += "(pysess.idle_timeout(), pysess.idle_timeout(0.3))"
+    res = _run_cli("new", "-c", code, env=runtime_env)
     assert res.returncode == 0
     assert "(3600.0, 3600.0)" in res.stdout  # get, then set (returns the old value)
     sid = _extract_session_id(res.stdout)
 
-    deadline = time.monotonic() + 5.0  # exits after 0.3 s idle, checked every 0.5 s
+    # Outlives its 0.3 s idle timeout (checked every 0.5 s) while the bg call runs.
+    out = _run_cli("wait", sid, "-t", "10", env=runtime_env).stdout
+    assert "bg#1 done" in out
+
+    deadline = time.monotonic() + 5.0  # idle again: exits
     while _run_cli("exec", sid, "-c", "1", env=runtime_env).returncode == 0:
         assert time.monotonic() < deadline
-        time.sleep(1.0)
+        time.sleep(0.1)
 
 
 def test_idle_timeout_outside_session_raises() -> None:

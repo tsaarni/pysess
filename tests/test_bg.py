@@ -192,18 +192,6 @@ def test_wait_reports_failure_and_still_running_calls(runtime_env: dict[str, str
     assert "-> True" in out
 
 
-def test_running_bg_call_keeps_idle_session_alive(runtime_env: dict[str, str]) -> None:
-    env = {**runtime_env, "PYSESS_IDLE_TIMEOUT": "0.3"}
-    _ok("new", "-n", "bgi", "-c", "import time\nf = pysess.bg(time.sleep, 1.2); None", env=env)
-    # The session outlives its 0.3 s idle timeout (checked every 0.5 s) while the call runs.
-    out = _ok("wait", "bgi", "-t", "10", env=env)
-    assert "| bg#1 done (" in out
-    deadline = time.monotonic() + 5  # idle again: it exits
-    while "bgi" in _ok("ps", env=env):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-
-
 def test_wait_fails_when_session_is_killed(runtime_env: dict[str, str]) -> None:
     _ok(
         "new",
