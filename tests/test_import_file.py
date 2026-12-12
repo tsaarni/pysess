@@ -194,7 +194,7 @@ def test_import_file_multiple_files_then_code(env: dict[str, str], tmp_path: Pat
 def test_pysess_is_preloaded_and_hidden_from_ps(env: dict[str, str]) -> None:
     _ok("new", "-n", "pl", env=env)
     out = _ok("exec", "pl", "-c", "pysess.bg(lambda: 42).result(timeout=5)", env=env).stdout
-    assert out.strip() == "42"
+    assert out.strip().splitlines()[-1] == "42"  # after the bg#N status lines
     assert "pysess" not in _ok("ps", "pl", env=env).stdout.split("vars:")[1]
     _ok("exec", "pl", "-c", "pysess = 1", env=env)  # shown once the user replaces it
     assert "pysess" in _ok("ps", "pl", env=env).stdout.split("vars:")[1]

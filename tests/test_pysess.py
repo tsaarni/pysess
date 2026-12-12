@@ -269,6 +269,27 @@ def test_idle_timeout_triggers_clean_exit_and_atexit(
     assert missing.returncode == 1
 
 
+def test_idle_timeout_can_be_changed_in_session(runtime_env: dict[str, str]) -> None:
+    res = _run_cli(
+        "new", "-c", "(pysess.idle_timeout(), pysess.idle_timeout(0.3))", env=runtime_env
+    )
+    assert res.returncode == 0
+    assert "(3600.0, 3600.0)" in res.stdout  # get, then set (returns the old value)
+    sid = _extract_session_id(res.stdout)
+
+    deadline = time.monotonic() + 5.0  # exits after 0.3 s idle, checked every 0.5 s
+    while _run_cli("exec", sid, "-c", "1", env=runtime_env).returncode == 0:
+        assert time.monotonic() < deadline
+        time.sleep(1.0)
+
+
+def test_idle_timeout_outside_session_raises() -> None:
+    import pysess
+
+    with pytest.raises(pysess.Error, match="Not in a pysess session"):
+        pysess.idle_timeout()
+
+
 def test_kill_while_job_is_running(runtime_env: dict[str, str]) -> None:
     res = _run_cli("new", "-c", "import time", env=runtime_env)
     assert res.returncode == 0

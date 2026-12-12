@@ -10,6 +10,7 @@ import socket
 import stat
 from collections.abc import Iterator
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
@@ -17,10 +18,27 @@ _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
 # ID of the session this process serves, set by the session daemon at startup.
 # `None` when `pysess` is imported in a regular Python process.
 current_session_id: str | None = None
+# Seconds without activity before the session exits (`None`: never), set by the daemon.
+current_idle_timeout: float | None = None
 
 
 class Error(RuntimeError):
     """Error raised by the `pysess` Python API."""
+
+
+def idle_timeout(seconds: float | EllipsisType | None = ...) -> float | None:
+    """Return this session's idle timeout in seconds (`None`: never exits for being idle).
+
+    `idle_timeout(14400)` sets it from now on and returns the old value; `None` or `0`
+    disables it. The default comes from `PYSESS_IDLE_TIMEOUT` (3600).
+    """
+    global current_idle_timeout  # noqa: PLW0603 - process-wide session state
+    if current_session_id is None:
+        raise Error("Not in a pysess session.")
+    old = current_idle_timeout
+    if not isinstance(seconds, EllipsisType):
+        current_idle_timeout = float(seconds) if seconds and seconds > 0 else None
+    return old
 
 
 def validate_name(name: str, kind: str) -> str:

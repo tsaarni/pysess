@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import pysess
-from pysess import _runtime, venv
+from pysess import _bg, _runtime, venv
 from pysess._runtime import (
     is_socket_alive,
     live_sessions,
@@ -325,7 +325,7 @@ class SessionDaemon:
     def __init__(self, session_id: str, sock_path: Path) -> None:
         self.session_id = session_id
         self.sock_path = sock_path
-        self.idle_timeout = idle_timeout_seconds()
+        _runtime.current_idle_timeout = idle_timeout_seconds()
 
         main_module = types.ModuleType("__main__")
         main_module.__dict__["__builtins__"] = builtins
@@ -378,9 +378,11 @@ class SessionDaemon:
         self._stderr = _OutputReader(2)
         self._log_stdout = _OutputReader(1)
         self._log_stderr = _OutputReader(2)
+        self._bg_reported = 0  # `pysess.bg` calls finished as of the last output delivered
 
     def _output_delta(self) -> dict[str, str]:
         """Return output not yet delivered to a client, including output of earlier steps."""
+        self._bg_reported = _bg.finished()  # first: their `done` lines are in the output below
         return {"stdout_delta": self._stdout.read(), "stderr_delta": self._stderr.read()}
 
     def _log_output(self) -> None:
@@ -524,11 +526,13 @@ class SessionDaemon:
             timeout = float(req.get("timeout", DEFAULT_WAIT_TIMEOUT))
             with self.state_lock:
                 job = self.current_job
-            if job is not None and not job.done_event.is_set() and timeout > 0:
-                job.done_event.wait(timeout=timeout)
+            if job is not None and not job.result_delivered:
+                job.done_event.wait(timeout=max(0.0, timeout))
+            else:  # no step to wait for: wait for a `pysess.bg` call
+                _bg.wait_finished(self._bg_reported, max(0.0, timeout))
             with self.state_lock:
                 if job is None or (job.done_event.is_set() and job.result_delivered):
-                    return ({"status": "idle", **self._output_delta()}, None)
+                    return ({"status": "idle", "bg": _bg.running(), **self._output_delta()}, None)
                 return self._job_response(job)
 
         if op == "cancel":
@@ -569,6 +573,7 @@ class SessionDaemon:
                         ),
                         "vars": user_vars,
                         "venv": _venv_info(),
+                        "bg": _bg.running(),
                     },
                     None,
                 )
@@ -615,10 +620,12 @@ class SessionDaemon:
                 try:
                     job = self.work_queue.get(timeout=0.5)
                 except queue.Empty:
-                    if self.idle_timeout is not None:
+                    if (idle_timeout := _runtime.current_idle_timeout) is not None:
                         with self.state_lock:
+                            if _bg.running():  # not idle
+                                self.last_activity = time.monotonic()
                             idle_for = time.monotonic() - self.last_activity
-                        if idle_for >= self.idle_timeout:
+                        if idle_for >= idle_timeout:
                             break
                     continue
 
@@ -886,7 +893,7 @@ def _format_ps_rows(rows: list[dict[str, Any]]) -> list[str]:
             f"state={resp['state']}",
             f"idle={_format_idle_duration(resp['idle_seconds'])}",
             _format_ps_venv(resp.get("venv")),
-            f"vars={len(resp.get('vars', {}))}",
+            f"vars={len(resp.get('vars', {}))}" + (f"  bg={resp['bg']}" if resp.get("bg") else ""),
         ]
         for resp in rows
     ]
@@ -1021,7 +1028,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wait_parser = subparsers.add_parser(
         "wait",
-        help="Wait for a running background step (use -t 0 to poll).",
+        help="Wait for a running background step or pysess.bg call (use -t 0 to poll).",
     )
     wait_parser.add_argument("session_id", metavar="ID", help="Target session ID.")
     wait_parser.add_argument(
@@ -1208,6 +1215,8 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "wait":
             resp = send_request(args.session_id, {"op": "wait", "timeout": args.timeout})
             rc = _emit_step_output(args.session_id, resp)
+            if n := resp.get("bg"):
+                print(f"[pysess: {args.session_id} | bg running: {n} - use 'pysess wait']")
         elif args.command == "cancel":
             resp = send_request(args.session_id, {"op": "cancel"})
             if resp.get("status") == "idle":

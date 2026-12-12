@@ -56,7 +56,7 @@ pysess kill web
   - While still running, use `pysess wait <id>` (`-t 0` to poll) or `pysess cancel <id>` (`KeyboardInterrupt`).
 - Output that background processes or threads write after their step finished appears at the start of the next `exec` or `wait`. Redirect noisy background processes (e.g. `Popen(..., stdout=subprocess.DEVNULL)` or a log file) to keep later output clean.
 - The working directory is fixed when the session is created; `cd` in the calling shell does not change it. Use absolute paths.
-- Sessions exit after 1 hour without activity (`PYSESS_IDLE_TIMEOUT`), and all state is lost. See Patterns for recreating a session.
+- Sessions exit after 1 hour without activity (`PYSESS_IDLE_TIMEOUT`; in a session `pysess.idle_timeout(14400)`), and all state is lost. See Patterns for recreating a session.
 - Use `pysess ps [<id>]` to inspect sessions, blocked locations, variables, and packages of the attached venv; use `pysess kill <id>` or `pysess kill --all` to clean up.
 
 ## Patterns
@@ -80,6 +80,15 @@ import urllib.request
 req = pysess.bg(urllib.request.urlopen, url, timeout=120)
 # later steps: inspect the blocked server, then
 # req.done(), req.result(timeout=5) (re-raises the call's exception), req.exception()
+```
+
+Long work: `bg`, then `pysess wait` as a background shell command (its exit is the notice):
+
+```bash
+pysess exec cq -c 'db = pysess.bg(build, "/src")'
+# [pysess: cq | bg#1 started: build('/src')]
+pysess wait cq -t 3600
+# [pysess: cq | bg#1 done (221.4s): build('/src') -> <Database /src>]
 ```
 
 `pysess kill` ends the session even while a `bg` call is blocked; `ThreadPoolExecutor` threads would keep the process alive until the call returns. A `Future` cannot stop a call that is running; give the call its own timeout.
