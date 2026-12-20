@@ -98,8 +98,11 @@ def test_private_venv_install_at_runtime_and_cleanup_on_kill(
     _ok("new", "-n", "s1", "-c", "import pysess", env=env)
     assert "ModuleNotFoundError" in _cli("exec", "s1", "-c", "import alpha", env=env).stderr
 
-    res = _ok("exec", "s1", "-t", "30", "-c", f"pysess.venv.install({whl!r})", env=env)
-    assert "+ alpha==1.0" in res.stderr
+    code = f"pysess.venv.install({whl!r})\nprint('after install')"
+    res = _ok("exec", "s1", "-t", "30", "-c", code, env=env)
+    # uv's log goes to stdout, in order with the step's `print()`.
+    assert "+ alpha==1.0" in res.stdout
+    assert res.stdout.index("+ alpha==1.0") < res.stdout.index("after install")
     assert _ok("exec", "s1", "-c", "import alpha; alpha.VALUE + 1", env=env).stdout.strip() == "42"
     res = _ok("exec", "s1", "-c", "v = pysess.venv.current(); (v.name, v.private)", env=env)
     assert res.stdout.strip() == "('s1', True)"
@@ -143,7 +146,7 @@ def test_shared_venv_across_sessions_and_recreate_after_removal(
 
     # install() into the removed venv recreates it.
     code = f"pysess.venv.install({whl!r})\nimport alpha\npysess.venv.current().name"
-    assert _ok("exec", "s1", "-t", "30", "-c", code, env=env).stdout.strip() == "'shared'"
+    assert _ok("exec", "s1", "-t", "30", "-c", code, env=env).stdout.splitlines()[-1] == "'shared'"
     _ok("kill", "--all", env=env)
     assert shared.exists(), "shared venvs outlive sessions"
 
@@ -284,7 +287,7 @@ def test_cancel_during_install(
     started.passed()
 
     cancelled = _cli("cancel", "s1", env=env)
-    assert "fake-start" in cancelled.stderr
+    assert "fake-start" in cancelled.stdout
     assert "`uv pip install` interrupted; the venv may be partially updated" in cancelled.stderr
     assert "KeyboardInterrupt" in cancelled.stderr
     assert _ok("exec", "s1", "-c", "1 + 1", env=env).stdout.strip() == "2"

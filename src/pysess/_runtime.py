@@ -20,6 +20,8 @@ _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
 current_session_id: str | None = None
 # Seconds without activity before the session exits (`None`: never), set by the daemon.
 current_idle_timeout: float | None = None
+# `(fd, start, end)` byte ranges of the last output that a response shortened, set by the daemon.
+truncated_output: list[tuple[int, int, int]] = []
 
 
 class Error(RuntimeError):
@@ -39,6 +41,23 @@ def idle_timeout(seconds: float | EllipsisType | None = ...) -> float | None:
     if not isinstance(seconds, EllipsisType):
         current_idle_timeout = float(seconds) if seconds and seconds > 0 else None
     return old
+
+
+def full_output() -> str:
+    """Return the full text of the last output that was too long to show in full.
+
+    A step's output over 16 KB (default; `PYSESS_MAX_OUTPUT`) is shown as its head and tail with a
+    note. The full text stays readable here until another output is shortened; steps with
+    shorter output do not replace it. Search it instead of printing it again, for example
+    `re.findall(r".{0,80}needle.{0,80}", pysess.full_output())`.
+    """
+    if current_session_id is None:
+        raise Error("Not in a pysess session.")
+    if not truncated_output:
+        raise Error("No output has been shortened in this session.")
+    # stdout, then stderr if it was also shortened.
+    parts = [os.pread(fd, end - start, start) for fd, start, end in truncated_output]
+    return "\n".join(part.decode("utf-8", errors="replace") for part in parts)
 
 
 def validate_name(name: str, kind: str) -> str:

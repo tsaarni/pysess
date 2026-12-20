@@ -282,13 +282,13 @@ def _remove_paths(paths: builtins.list[str]) -> None:
 
 
 def _run_uv(*args: str) -> None:
-    """Run uv with its output written to the session's stderr (file descriptor 2)."""
+    """Run uv with its log written to the session's stdout, in order with the step's `print()`."""
     if (exe := shutil.which(os.environ.get("PYSESS_UV") or "uv")) is None:
         raise Error("The `uv` executable was not found (install uv or set PYSESS_UV).")
     try:
         # `subprocess.run()` kills uv if the step is interrupted.
         proc = subprocess.run(
-            [exe, "--color", "never", *args], stdin=subprocess.DEVNULL, stdout=2, check=False
+            [exe, "--color", "never", *args], stdin=subprocess.DEVNULL, stderr=1, check=False
         )
     except BaseException:
         sys.stderr.write(

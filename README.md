@@ -42,7 +42,7 @@ uv tool uninstall pysess
 | `pysess venv ls` | List venvs created with the `pysess.venv` Python API, including Python version, size, and packages. |
 | `pysess venv rm NAME... \| --all` | Remove shared venvs, or private venvs from dead sessions. |
 
-`pysess` captures all stdout and stderr output in order, including output from `print()`, native extensions, and subprocesses. If a background process writes output after a step finishes, the next `exec` or `wait` shows it.
+`pysess` captures all stdout and stderr output in order, including output from `print()`, native extensions, and subprocesses. If a background process writes output after a step finishes, the next `exec` or `wait` shows it. A trailing expression's value is output the same way, after the step's other output. Output longer than 16 KB (`PYSESS_MAX_OUTPUT`) is shown as its head and tail with a note; the full text stays available in the session as `pysess.full_output()` until another output is shortened.
 
 ## Running Blocking Calls in the Background
 
@@ -109,6 +109,7 @@ pysess logs my-session --md > my-session.md
 | --- | --- | --- |
 | `PYSESS_RUNTIME_DIR` | `/tmp/pysess-<uid>` | Directory for session sockets and venvs. `pysess` creates it automatically with mode `0700`, and the current user must own it. Only `pysess` commands that use the same directory can see its sessions. |
 | `PYSESS_IDLE_TIMEOUT` | `3600` | Seconds of inactivity before a session exits. Set to `0` or a negative number to disable. Change it in a session with `pysess.idle_timeout(seconds)`. |
+| `PYSESS_MAX_OUTPUT` | `16384` | Bytes of output a step returns in full; longer output is shortened, with the full text in `pysess.full_output()`. `0` disables the limit. |
 | `PYSESS_LOG_DIR` | unset | Directory for persistent session transcripts (`<YYYYMMDD-HHMMSS>-<id>.log`) kept after a session exits. |
 | `PYSESS_UV` | `uv` from `PATH` | `uv` executable used by `pysess.venv`. |
 | [`UV_CACHE_DIR`](https://docs.astral.sh/uv/reference/environment/#uv_cache_dir) | `~/.cache/uv` | Used directly by `uv`, not `pysess`. Sets where `uv` stores its download and wheel cache when installing packages. |

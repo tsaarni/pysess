@@ -97,26 +97,110 @@ def test_persistent_state_and_jupyter_eval(runtime_env: dict[str, str]) -> None:
         _run_cli("kill", sid, env=runtime_env)
 
 
-def test_repr_truncation_vs_explicit_print(runtime_env: dict[str, str]) -> None:
+def test_trailing_value_is_output_like_print(runtime_env: dict[str, str]) -> None:
     res = _run_cli("new", env=runtime_env)
     assert res.returncode == 0
     sid = _extract_session_id(res.stdout)
 
     try:
+        # The value comes after the step's `print()` output.
+        res = _run_cli("exec", sid, "-c", "print('first'); 40 + 2", env=runtime_env)
+        assert res.stdout == "first\n42\n"
+
+        # A long value is cut like long output; `_` holds the value itself.
         res = _run_cli("exec", sid, "-c", "'a' * 40000", env=runtime_env)
         assert res.returncode == 0
-        assert "truncated" in res.stdout
-        assert "full object stored in _" in res.stdout
+        assert " of 40,003 bytes omitted; full text: pysess.full_output()]\n" in res.stdout
+        res = _run_cli("exec", sid, "-c", "len(_), len(pysess.full_output())", env=runtime_env)
+        assert res.stdout.strip() == "(40000, 40003)"
 
-        res = _run_cli("exec", sid, "-c", "len(_)", env=runtime_env)
+        res = _run_cli("exec", sid, "-c", "print('b' * 10000)", env=runtime_env)
         assert res.returncode == 0
-        assert res.stdout.strip() == "40000"
+        assert res.stdout.strip() == "b" * 10000
 
-        res = _run_cli("exec", sid, "-c", "print('b' * 40000)", env=runtime_env)
-        assert res.returncode == 0
-        assert res.stdout.strip() == "b" * 40000
+        # The value of a step that finished in the background comes with its other output.
+        res = _run_cli(
+            "exec", sid, "-d", "-c", "import time; time.sleep(0.2); 'late'", env=runtime_env
+        )
+        assert "running" in res.stdout
+        res = _run_cli("wait", sid, env=runtime_env)
+        assert res.stdout.strip() == "'late'"
     finally:
         _run_cli("kill", sid, env=runtime_env)
+
+
+def test_long_output_shortened_and_kept_for_output(runtime_env: dict[str, str]) -> None:
+    res = _run_cli("new", "-n", "big", env=runtime_env)
+    assert res.returncode == 0
+
+    try:
+        code = "print('head-' + 'x' * 200000 + 'needle' + 'y' * 200000 + '-tail')"
+        res = _run_cli("exec", "big", "-c", code, env=runtime_env)
+        assert res.returncode == 0
+        assert len(res.stdout) < 17 * 1024
+        assert res.stdout.startswith("head-")
+        assert res.stdout.rstrip().endswith("-tail")
+        assert "\n[pysess: output truncated, " in res.stdout
+        assert " of 400,017 bytes omitted; full text: pysess.full_output()]\n" in res.stdout
+        assert "needle" not in res.stdout
+
+        # Short outputs, such as searching the shortened one, do not replace it.
+        for _ in range(2):
+            res = _run_cli(
+                "exec",
+                "big",
+                "-c",
+                "s = pysess.full_output(); len(s), s.find('needle')",
+                env=runtime_env,
+            )
+            assert res.returncode == 0, res.stderr
+            assert res.stdout.strip() == "(400017, 200005)"
+
+        res = _run_cli("exec", "big", "-c", "print('z' * 100000)", env=runtime_env)
+        assert "full text: pysess.full_output()" in res.stdout
+        res = _run_cli(
+            "exec", "big", "-c", "pysess.full_output() == 'z' * 100000 + '\\n'", env=runtime_env
+        )
+        assert res.stdout.strip() == "True"
+
+        # A trailing value under the limit does not replace it.
+        res = _run_cli("exec", "big", "-c", "pysess.full_output()[:3]", env=runtime_env)
+        assert res.stdout.strip() == "'zzz'"
+    finally:
+        _run_cli("kill", "big", env=runtime_env)
+
+
+def test_long_output_cut_at_line_breaks(runtime_env: dict[str, str]) -> None:
+    res = _run_cli("new", "-n", "lines", env=runtime_env)
+    assert res.returncode == 0
+    try:
+        code = "for i in range(20000): print(f'line {i:05} ' + 'x' * 20)"
+        res = _run_cli("exec", "lines", "-c", code, env=runtime_env)
+        assert res.returncode == 0
+        head, note, tail = res.stdout.partition("[pysess: output truncated, ")
+        assert note
+        # Every line shown is whole: the head ends and the tail starts at a line break.
+        assert head.endswith("\n")
+        tail_lines = tail.splitlines()[1:]  # skip the rest of the note
+        assert all(re.fullmatch(r"line \d{5} x{20}", line) for line in head.splitlines())
+        assert all(re.fullmatch(r"line \d{5} x{20}", line) for line in tail_lines)
+        assert tail_lines[-1] == "line 19999 " + "x" * 20
+    finally:
+        _run_cli("kill", "lines", env=runtime_env)
+
+
+def test_max_output_env_and_no_shortened_output(runtime_env: dict[str, str]) -> None:
+    env = {**runtime_env, "PYSESS_MAX_OUTPUT": "0"}
+    res = _run_cli("new", "-n", "nocap", env=env)
+    assert res.returncode == 0
+    try:
+        res = _run_cli("exec", "nocap", "-c", "pysess.full_output()", env=env)
+        assert res.returncode == 1
+        assert "No output has been shortened" in res.stderr
+        res = _run_cli("exec", "nocap", "-c", "print('b' * 100000)", env=env)
+        assert res.stdout.strip() == "b" * 100000
+    finally:
+        _run_cli("kill", "nocap", env=env)
 
 
 def test_traceback_strips_internal_frames(runtime_env: dict[str, str]) -> None:

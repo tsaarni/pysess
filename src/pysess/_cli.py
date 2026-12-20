@@ -47,9 +47,17 @@ from pysess._runtime import (
 DEFAULT_EXEC_TIMEOUT = 10.0
 DEFAULT_WAIT_TIMEOUT = 30.0
 DEFAULT_IDLE_TIMEOUT = 3600.0
-MAX_EXPR_REPR_BYTES = 32 * 1024
+DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024
 SESSION_ID_ALPHABET = string.ascii_lowercase + string.digits
 SESSION_ID_LENGTH = 4
+
+
+def max_output_bytes() -> int:
+    """Return the output size a response returns in full (`PYSESS_MAX_OUTPUT`; 0: no limit)."""
+    try:
+        return int(os.environ.get("PYSESS_MAX_OUTPUT", DEFAULT_MAX_OUTPUT_BYTES))
+    except ValueError:
+        return DEFAULT_MAX_OUTPUT_BYTES
 
 
 def idle_timeout_seconds() -> float | None:
@@ -216,13 +224,44 @@ class _OutputReader:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._lock = threading.Lock()
 
-    def read(self) -> str:
+    def _read_bytes(self) -> tuple[bytes, int]:
+        """Return the bytes appended since the last read, and the offset they start at."""
         with self._lock:
+            start = self._offset
             chunks: list[bytes] = []
             while chunk := os.pread(self._fd, 65536, self._offset):
                 self._offset += len(chunk)
                 chunks.append(chunk)
-            return self._decoder.decode(b"".join(chunks))
+            return b"".join(chunks), start
+
+    def read(self) -> str:
+        return self._decoder.decode(self._read_bytes()[0])
+
+    def read_capped(self, cap: int) -> tuple[str, tuple[int, int, int] | None]:
+        """Like `read()`, but shorten output over `cap` bytes to its head and tail.
+
+        Returns the text and, if shortened, the `(fd, start, end)` byte range of the full output.
+        """
+        data, start = self._read_bytes()
+        if cap <= 0 or len(data) <= cap:
+            return self._decoder.decode(data), None
+        self._decoder.reset()  # the cuts below decode on their own
+        head, tail = data[: cap * 3 // 4], data[len(data) - cap // 4 :]
+        # Cut at line breaks, unless that drops more than half of the head or tail
+        # (a single long line is cut where it is).
+        if (cut := head.rfind(b"\n")) >= len(head) // 2:
+            head = head[: cut + 1]
+        if 0 <= (cut := tail.find(b"\n")) < len(tail) // 2:
+            tail = tail[cut + 1 :]
+        omitted = len(data) - len(head) - len(tail)
+        nl = b"" if head.endswith(b"\n") else b"\n"
+        note = (
+            f"[pysess: output truncated, {omitted:,} of {len(data):,} bytes omitted; "
+            "full text: pysess.full_output()]\n"
+        )
+        # `ignore` drops a character split by a cut.
+        text = (head + nl).decode("utf-8", "ignore") + note + tail.decode("utf-8", "ignore")
+        return text, (self._fd, start, start + len(data))
 
 
 @dataclass
@@ -233,7 +272,6 @@ class _Job:
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     status: str = "running"  # running | ok | error
-    expr_repr: str | None = None
     result_delivered: bool = False
     cancel_requested: bool = False
     done_event: threading.Event = field(default_factory=threading.Event)
@@ -256,16 +294,11 @@ def _format_repl_traceback(exc: BaseException) -> str:
     return "".join(te.format())
 
 
-def _truncate_repr(text: str) -> str:
-    encoded = text.encode("utf-8")
-    if len(encoded) <= MAX_EXPR_REPR_BYTES:
-        return text
-    truncated = encoded[:MAX_EXPR_REPR_BYTES].decode("utf-8", errors="ignore")
-    return f"{truncated}\n... [truncated (>32 KB); full object stored in _]"
-
-
 def _execute_cell(code: str, namespace: dict[str, Any]) -> str | None:
-    """Compile and execute code with Jupyter-cell trailing expression semantics."""
+    """Compile and execute code with Jupyter-cell trailing expression semantics.
+
+    Returns the `repr()` of a trailing expression's value, unless it is `None`.
+    """
     tree = ast.parse(code, filename="<repl>", mode="exec")
     if not tree.body:
         return None
@@ -284,7 +317,7 @@ def _execute_cell(code: str, namespace: dict[str, Any]) -> str | None:
         value = eval(compile(trailing_expr, "<repl>", "eval"), namespace, namespace)
         if value is not None:
             namespace["_"] = value
-            return _truncate_repr(repr(value))
+            return repr(value)
     return None
 
 
@@ -383,7 +416,12 @@ class SessionDaemon:
     def _output_delta(self) -> dict[str, str]:
         """Return output not yet delivered to a client, including output of earlier steps."""
         self._bg_reported = _bg.finished()  # first: their `done` lines are in the output below
-        return {"stdout_delta": self._stdout.read(), "stderr_delta": self._stderr.read()}
+        cap = max_output_bytes()
+        stdout, out_range = self._stdout.read_capped(cap)
+        stderr, err_range = self._stderr.read_capped(cap)
+        if ranges := [r for r in (out_range, err_range) if r is not None]:
+            _runtime.truncated_output = ranges  # read back by `pysess.full_output()`
+        return {"stdout_delta": stdout, "stderr_delta": stderr}
 
     def _log_output(self) -> None:
         # Called from the main thread and from `logs` connections: the lock keeps the
@@ -487,7 +525,6 @@ class SessionDaemon:
                 "status": job.status,
                 "elapsed": job.elapsed,
                 **self._output_delta(),
-                "expr_repr": job.expr_repr,
             },
             job,
         )
@@ -640,11 +677,12 @@ class SessionDaemon:
                     f"# pysess {ts}\n{_format_repl_cell(job.code)}",
                     ensure_bol=True,
                 )
+                expr_repr = None
                 try:
                     self._in_user_code = True
                     if job.cancel_requested:
                         raise KeyboardInterrupt
-                    job.expr_repr = _execute_cell(job.code, self.namespace)
+                    expr_repr = _execute_cell(job.code, self.namespace)
                     self._in_user_code = False
                     job.status = "ok"
                 except BaseException as exc:  # noqa: BLE001 - user code may raise anything
@@ -667,9 +705,10 @@ class SessionDaemon:
                     self._in_user_code = False
                     # Undo reassignments of `sys.stdout`/`sys.stderr` by the step.
                     sys.stdout, sys.stderr = self._real_stdout, self._real_stderr
+                    # The value is output like `print()`: same limit, order and transcript.
+                    if expr_repr is not None:
+                        self._real_stdout.write(f"{expr_repr}\n")
                     self._log_output()
-                    if job.expr_repr is not None:
-                        self.session_log.write(f"{job.expr_repr}\n", ensure_bol=True)
                     with self.state_lock:
                         self.last_activity = time.monotonic()
                     job.finished_at = time.monotonic()
@@ -950,8 +989,6 @@ def _emit_step_output(session_id: str, resp: dict[str, Any]) -> int:
             print(f"pysess: {err}", file=sys.stderr)
         return 1
 
-    if (expr_repr := resp.get("expr_repr")) is not None:
-        print(expr_repr)
     return 0
 
 
